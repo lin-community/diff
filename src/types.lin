@@ -1,0 +1,101 @@
+//! Public value types, limits/options, and edit-script primitives for the `diff` package.
+
+/// Kinds of elementary diff operations emitted by Myers comparison.
+pub enum DiffKind {
+	/// Line/token is present unchanged on both sides.
+	Equal
+	/// Line/token exists only in the old input.
+	Delete
+	/// Line/token exists only in the new input.
+	Insert
+}
+
+def DiffKind: ToString {
+	/// Returns the canonical lowercase operation name.
+	pub fun ToString(self) -> String {
+		match self {
+			.Equal => "equal"
+			.Delete => "delete"
+			.Insert => "insert"
+		}
+	}
+}
+
+/// A single edit-script operation with indexes into the old and new token/line sequences.
+///
+/// `oldIndex` is `-1` for `.Insert`; `newIndex` is `-1` for `.Delete`.
+pub struct EditOp {
+	pub kind: DiffKind
+	pub oldIndex: I64
+	pub newIndex: I64
+}
+
+/// Result of a line, word, or character diff, including whether the bounded fallback ran.
+pub struct DiffResult {
+	/// Ordered elementary edit operations covering the whole old and new sequences.
+	pub ops: List[EditOp]
+	/// `true` when the Myers edit-distance cap forced a block-replace fallback on some range.
+	pub usedFallback: Bool
+	/// Number of inserted plus deleted items (edit distance of the emitted script).
+	pub editDistance: I64
+}
+
+/// One logical line: content without line terminator plus whether a newline terminated it.
+pub struct TextLine {
+	pub text: String
+	pub hasNewline: Bool
+}
+
+/// Tunable budgets and formatting options for diffing and patch application.
+///
+/// All defaults are safe for untrusted input; every field has a default so struct
+/// literals remain forwards-compatible.
+pub struct Options {
+	/// Maximum number of lines accepted by line-level diff and patch application (default 100,000).
+	pub maxLines: I64 = 100000
+	/// Maximum number of word/character tokens accepted by token-level diff (default 100,000).
+	pub maxTokens: I64 = 100000
+	/// Myers forward/reverse search cap in edit steps before block-replace fallback (default 1024).
+	pub maxEditDistance: I64 = 128
+	/// Number of context lines emitted around changes in unified diffs (default 3).
+	pub context: I64 = 3
+	/// Maximum number of raw patch lines accepted by the parser (default 200,000).
+	pub maxPatchLines: I64 = 200000
+}
+
+def Options {
+	/// Returns default options (`maxLines = 100000`, `maxTokens = 100000`, `maxEditDistance = 128`, `context = 3`).
+	pub fun Default() -> Options {
+		Options{}
+	}
+}
+
+/// Kind of a line inside a parsed unified-diff hunk.
+pub enum PatchLineKind {
+	Context
+	Remove
+	Add
+}
+
+/// A line within a unified-diff hunk.
+pub struct PatchLine {
+	pub kind: PatchLineKind
+	pub text: String
+	pub hasNewline: Bool = true
+}
+
+/// A parsed unified-diff hunk with declared old/new line ranges.
+pub struct Hunk {
+	pub oldStart: I64
+	pub oldCount: I64
+	pub newStart: I64
+	pub newCount: I64
+	pub lines: List[PatchLine]
+}
+
+/// A parsed single-file unified diff (paths validated against traversal on parse).
+pub struct Patch {
+	pub oldPath: String
+	pub newPath: String
+	pub hunks: List[Hunk]
+}

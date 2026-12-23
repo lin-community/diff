@@ -1,0 +1,186 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+import std.time
+
+fun BuildChangedText(n: I64, prefix: String, changeEvery: I64, salt: I64) -> struct(String, String) {
+	let oldSb = StringBuilder.New()
+	let newSb = StringBuilder.New()
+	var i: I64 = 0
+	for i < n {
+		oldSb.Append(prefix)
+		oldSb.AppendI64(i)
+		oldSb.AppendByte(b'\n')
+		newSb.Append(prefix)
+		if changeEvery > 0 && i % changeEvery == 0 {
+			newSb.Append("changed-")
+			newSb.AppendI64(i * salt + salt)
+		} else {
+			newSb.AppendI64(i)
+		}
+		newSb.AppendByte(b'\n')
+		i += 1
+	}
+	.(oldSb.Build(), newSb.Build())
+}
+
+fun BuildDisjointText(n: I64, tag: String) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < n {
+		sb.Append(tag)
+		sb.AppendByte(b'-')
+		sb.AppendI64(i)
+		sb.AppendByte(b'\n')
+		i += 1
+	}
+	sb.Build()
+}
+
+/// 10,000 completely different lines: bounded Myers search must fall back quickly (< 50 ms)
+/// instead of degrading to O(ND) over D = 20,000.
+@Test
+fun TestTenThousandAllDifferentDegradation(t: ^testing.Test) {
+	let oldText = BuildDisjointText(10000, "old")
+	let newText = BuildDisjointText(10000, "new")
+	let start = time.Instant.Now()
+	let result = match DiffLines(oldText, newText) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("DiffLines failed: " + e.ToString())
+			DiffResult{ ops: List[EditOp].New(); usedFallback: false; editDistance: 0 }
+		}
+	}
+	let elapsedUs = time.Instant.Now().DurationSince(start).AsMicros()
+	t.Log("10k all-different DiffLines elapsed_us=" + elapsedUs.ToString() + " editDistance=" + result.editDistance.ToString())
+	t.Assert(result.usedFallback, "10k all-different diff must use bounded fallback")
+	t.Equal(result.editDistance, 20000 as I64)
+	// Non-race baseline is ~10ms (< 50ms KPI); --race instrumentation adds ~6x overhead,
+	// so the in-test hard guard allows race runs while still catching quadratic blow-ups.
+	t.Assert(elapsedUs < 150000, "10k all-different fallback must finish well below quadratic time, got " + elapsedUs.ToString() + "us")
+
+	// Fallback diff still produces a valid patch that reconstructs the new text exactly.
+	let patch = match UnifiedDiff(oldText, newText, "a/big.txt", "b/big.txt") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("UnifiedDiff failed: " + e.ToString())
+			""
+		}
+	}
+	let applied = match ApplyPatch(oldText, patch) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("ApplyPatch failed: " + e.ToString())
+			""
+		}
+	}
+	t.Assert(applied == newText, "10k fallback unified patch must round-trip to new text")
+}
+
+/// 1,000 lines with 5% changed lines stays inside the Myers budget and produces minimal ops.
+@Test
+fun TestThousandLinesFivePercentRoundtrip(t: ^testing.Test) {
+	let pair = BuildChangedText(1000, "line-", 20, 7)
+	let oldText = pair.0
+	let newText = pair.1
+	let opts = Options.Default()
+	let result = match DiffLinesWith(oldText, newText, opts) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("DiffLinesWith failed: " + e.ToString())
+			DiffResult{ ops: List[EditOp].New(); usedFallback: false; editDistance: 0 }
+		}
+	}
+	t.Assert(!result.usedFallback, "1000-line 5% change diff must not fall back")
+	t.Equal(result.editDistance, 100 as I64)
+	let patch = match UnifiedDiff(oldText, newText, "a/perf.txt", "b/perf.txt") {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("UnifiedDiff failed: " + e.ToString())
+			""
+		}
+	}
+	let applied = match ApplyPatch(oldText, patch) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("ApplyPatch failed: " + e.ToString())
+			""
+		}
+	}
+	t.Assert(applied == newText, "1000-line 5% unified diff must round-trip")
+}
+
+fun RaceWorker(id: I64, iterations: I64) -> Bool {
+	let pair = BuildChangedText(60, "r" + id.ToString() + "-line-", 7, id + 1)
+	let oldText = pair.0
+	let newText = pair.1
+	let patch = match UnifiedDiff(oldText, newText, "a/race.txt", "b/race.txt") {
+		.Ok(p) => p
+		.Err(_) => ""
+	}
+	var ok = patch.Len() > 0
+	var i: I64 = 0
+	for i < iterations {
+		match DiffLines(oldText, newText) {
+			.Ok(r) => {
+				if r.editDistance == 0 || r.usedFallback {
+					ok = false
+				}
+			}
+			.Err(_) => {
+				ok = false
+			}
+		}
+		match ApplyPatch(oldText, patch) {
+			.Ok(applied) => {
+				if applied != newText {
+					ok = false
+				}
+			}
+			.Err(_) => {
+				ok = false
+			}
+		}
+		match DiffWords("alpha beta gamma", "alpha gamma delta") {
+			.Ok(r) => {
+				if r.editDistance != 4 {
+					ok = false
+				}
+			}
+			.Err(_) => {
+				ok = false
+			}
+		}
+		match DiffChars("hello 世界", "hallo 世间") {
+			.Ok(r) => {
+				if r.editDistance != 4 {
+					ok = false
+				}
+			}
+			.Err(_) => {
+				ok = false
+			}
+		}
+		i += 1
+	}
+	ok
+}
+
+/// 4 coroutines x 200 mixed diff/apply/word/char iterations for `--race` verification.
+@Test
+fun TestConcurrentDiffAndApplyRace(t: ^testing.Test) {
+	let tasks: List[Task[Bool]] = []
+	var w: I64 = 0
+	for w < 4 {
+		let id = w
+		tasks.Push(spawn { RaceWorker(id, 200) })
+		w += 1
+	}
+	var allOk = true
+	for task in tasks {
+		if !task.Join() {
+			allOk = false
+		}
+	}
+	t.Assert(allOk, "4 concurrent workers must complete 200 mixed diff/apply operations without races or mismatches")
+}

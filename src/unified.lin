@@ -1,0 +1,553 @@
+//! Unified diff generation, parser, and strict context-validating `ApplyPatch`.
+
+import std.strings
+
+struct HunkHeader {
+	oldStart: I64
+	oldCount: I64
+	newStart: I64
+	newCount: I64
+}
+
+struct UEvent {
+	kind: DiffKind
+	fromOld: Bool
+	start: I64
+	end: I64
+	hasNewline: Bool
+}
+
+fun StartsWith(s: String, prefix: String) -> Bool {
+	let n = s.Len()
+	let p = prefix.Len()
+	if n < p { return false }
+	var i: I64 = 0
+	for i < p {
+		if s.ByteAt(i) != prefix.ByteAt(i) { return false }
+		i += 1
+	}
+	true
+}
+
+fun FindByteFrom(s: String, target: U8, start: I64) -> I64 {
+	let n = s.Len()
+	var i = start
+	for i < n {
+		if s.ByteAt(i) == target { return i }
+		i += 1
+	}
+	-1
+}
+
+fun SliceFromText(s: String, start: I64) -> String {
+	let n = s.Len()
+	if start >= n { return "" }
+	let bs = s.Bytes()
+	String.FromBytes(bs[start..n])
+}
+
+fun IsAsciiAlphaByte(b: U8) -> Bool {
+	b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z'
+}
+
+/// Validates a unified-diff path against traversal (`..` segments), absolute paths
+/// (`/x`, `\\x`, `C:` drives), and control bytes; returns the trimmed safe path.
+pub fun ValidatePatchPath(path: String) -> String ! DiffError {
+	let p = path.Trim()
+	let n = p.Len()
+	if n == 0 { return .Err(DiffError.PathTraversal("empty patch path")) }
+	let first = p.ByteAt(0)
+	if first == b'/' || first == b'\\' {
+		return .Err(DiffError.PathTraversal(path + ": absolute path rejected"))
+	}
+	if n >= 2 && IsAsciiAlphaByte(first) && p.ByteAt(1) == b':' {
+		return .Err(DiffError.PathTraversal(path + ": drive-qualified path rejected"))
+	}
+	var segStart: I64 = 0
+	var i: I64 = 0
+	for i <= n {
+		if i == n || p.ByteAt(i) == b'/' || p.ByteAt(i) == b'\\' {
+			let segLen = i - segStart
+			if segLen == 2 && p.ByteAt(segStart) == b'.' && p.ByteAt(segStart + 1) == b'.' {
+				return .Err(DiffError.PathTraversal(path + ": '..' segment rejected"))
+			}
+			segStart = i + 1
+		} else {
+			let b = p.ByteAt(i)
+			if b < 0x20 as U8 || b == 0x7F as U8 {
+				return .Err(DiffError.PathTraversal(path + ": control character rejected"))
+			}
+		}
+		i += 1
+	}
+	.Ok(p)
+}
+
+fun ExtractHeaderPath(line: String) -> String {
+	let tab = FindByteFrom(line, b'\t', 4)
+	let end = if tab >= 0 { tab } else { line.Len() }
+	let bs = line.Bytes()
+	if end <= 4 { return "" }
+	String.FromBytes(bs[4..end])
+}
+
+fun ParseUIntSpan(s: String, start: I64, end: I64) -> I64 ! DiffError {
+	if start >= end {
+		return .Err(DiffError.MalformedPatch("empty hunk range number"))
+	}
+	var v: I64 = 0
+	var i = start
+	for i < end {
+		let b = s.ByteAt(i)
+		if b < b'0' || b > b'9' {
+			return .Err(DiffError.MalformedPatch("non-digit in hunk range"))
+		}
+		v = v * 10 + (b - b'0') as I64
+		if v > 1000000000 {
+			return .Err(DiffError.MalformedPatch("hunk range number too large"))
+		}
+		i += 1
+	}
+	.Ok(v)
+}
+
+fun ParseRangeToken(s: String, start: I64, end: I64) -> struct(I64, I64) ! DiffError {
+	if start >= end { return .Err(DiffError.MalformedPatch("empty hunk range")) }
+	var comma: I64 = -1
+	var i = start
+	for i < end {
+		if s.ByteAt(i) == b',' {
+			comma = i
+			break
+		}
+		i += 1
+	}
+	if comma < 0 {
+		let startVal = try ParseUIntSpan(s, start, end)
+		return .Ok(.(startVal, 1))
+	}
+	let startVal = try ParseUIntSpan(s, start, comma)
+	let countVal = try ParseUIntSpan(s, comma + 1, end)
+	.Ok(.(startVal, countVal))
+}
+
+/// Parses a `@@ -oldStart[,oldCount] +newStart[,newCount] @@` hunk header.
+fun ParseHunkHeader(line: String) -> HunkHeader ! DiffError {
+	if !StartsWith(line, "@@ -") {
+		return .Err(DiffError.MalformedPatch("hunk header must start with '@@ -'"))
+	}
+	let n = line.Len()
+	let sp1 = FindByteFrom(line, b' ', 4)
+	if sp1 < 0 {
+		return .Err(DiffError.MalformedPatch("missing space after old range"))
+	}
+	if sp1 + 1 >= n || line.ByteAt(sp1 + 1) != b'+' {
+		return .Err(DiffError.MalformedPatch("missing '+' before new range"))
+	}
+	let sp2 = FindByteFrom(line, b' ', sp1 + 2)
+	if sp2 < 0 || sp2 + 2 >= n {
+		return .Err(DiffError.MalformedPatch("malformed hunk header trailer"))
+	}
+	if line.ByteAt(sp2 + 1) != b'@' || line.ByteAt(sp2 + 2) != b'@' {
+		return .Err(DiffError.MalformedPatch("hunk header must close with '@@'"))
+	}
+	let oldR = try ParseRangeToken(line, 4, sp1)
+	let newR = try ParseRangeToken(line, sp1 + 2, sp2)
+	let oldStart = oldR.0
+	let oldCount = oldR.1
+	let newStart = newR.0
+	let newCount = newR.1
+	if oldCount > 0 && oldStart == 0 {
+		return .Err(DiffError.MalformedPatch("old range start must be >= 1 when count > 0"))
+	}
+	if newCount > 0 && newStart == 0 {
+		return .Err(DiffError.MalformedPatch("new range start must be >= 1 when count > 0"))
+	}
+	.Ok(HunkHeader{
+		oldStart: oldStart
+		oldCount: oldCount
+		newStart: newStart
+		newCount: newCount
+	})
+}
+
+fun IsNoNewlineMarker(line: String) -> Bool {
+	line == "\\ No newline at end of file"
+}
+
+/// Parses a single-file unified diff with default `Options`.
+pub fun ParseUnifiedDiff(patchText: String) -> Patch ! DiffError {
+	ParseUnifiedDiffWith(patchText, Options.Default())
+}
+
+/// Parses a single-file unified diff with custom `Options`, validating all paths.
+///
+/// Accepts `\ No newline at end of file` markers after context/remove/add lines and
+/// validates hunk line counts against each `@@` header.
+pub fun ParseUnifiedDiffWith(patchText: String, opts: Options) -> Patch ! DiffError {
+	try ValidateOptions(opts)
+	let raw = SplitLines(patchText)
+	let rawCount = raw.Len()
+	if rawCount > opts.maxPatchLines {
+		return .Err(DiffError.LimitExceeded("patch exceeds maxPatchLines"))
+	}
+	var i: I64 = 0
+	for i < rawCount && raw[i].text.Trim().Len() == 0 {
+		i += 1
+	}
+	if i >= rawCount { return .Err(DiffError.MalformedPatch("empty patch")) }
+	let oldHeader = raw[i].text
+	if !StartsWith(oldHeader, "--- ") {
+		return .Err(DiffError.MalformedPatch("missing '--- ' file header"))
+	}
+	let oldPath = try ValidatePatchPath(ExtractHeaderPath(oldHeader))
+	i += 1
+	if i >= rawCount {
+		return .Err(DiffError.MalformedPatch("missing '+++ ' file header"))
+	}
+	let newHeader = raw[i].text
+	if !StartsWith(newHeader, "+++ ") {
+		return .Err(DiffError.MalformedPatch("missing '+++ ' file header"))
+	}
+	let newPath = try ValidatePatchPath(ExtractHeaderPath(newHeader))
+	i += 1
+	let hunks = List[Hunk].New()
+	for i < rawCount {
+		if raw[i].text.Trim().Len() == 0 {
+			i += 1
+			continue
+		}
+		let line = raw[i].text
+		if StartsWith(line, "--- ") {
+			return .Err(DiffError.MalformedPatch("multiple file patches are not supported"))
+		}
+		if !StartsWith(line, "@@ ") {
+			return .Err(DiffError.MalformedPatch("expected hunk header"))
+		}
+		let hh = try ParseHunkHeader(line)
+		i += 1
+		let hunkLines = List[PatchLine].New()
+		var oldSeen: I64 = 0
+		var newSeen: I64 = 0
+		var bodyCount: I64 = 0
+		for oldSeen < hh.oldCount || newSeen < hh.newCount {
+			if i >= rawCount { return .Err(DiffError.MalformedPatch("truncated hunk")) }
+			let bodyLine = raw[i].text
+			i += 1
+			bodyCount += 1
+			if bodyCount > opts.maxPatchLines {
+				return .Err(DiffError.LimitExceeded("hunk exceeds maxPatchLines"))
+			}
+			if bodyLine.Len() == 0 {
+				return .Err(DiffError.MalformedPatch("hunk line is missing its prefix"))
+			}
+			let c = bodyLine.ByteAt(0)
+			if c == b'\\' {
+				if hunkLines.Len() == 0 {
+					return .Err(DiffError.MalformedPatch("no-newline marker without preceding line"))
+				}
+				if !IsNoNewlineMarker(bodyLine) {
+					return .Err(DiffError.MalformedPatch("invalid no-newline marker"))
+				}
+				let lastIdx = hunkLines.Len() - 1
+				let last = hunkLines[lastIdx]
+				if !last.hasNewline {
+					return .Err(DiffError.MalformedPatch("duplicate no-newline marker"))
+				}
+				hunkLines.Set(lastIdx, PatchLine{ kind: last.kind; text: last.text; hasNewline: false })
+				continue
+			}
+			if c == b' ' {
+				if oldSeen >= hh.oldCount || newSeen >= hh.newCount {
+					return .Err(DiffError.MalformedPatch("context line exceeds hunk counts"))
+				}
+				hunkLines.Push(PatchLine{ kind: .Context; text: SliceFromText(bodyLine, 1); hasNewline: true })
+				oldSeen += 1
+				newSeen += 1
+			} else if c == b'-' {
+				if oldSeen >= hh.oldCount {
+					return .Err(DiffError.MalformedPatch("removed line exceeds old hunk count"))
+				}
+				hunkLines.Push(PatchLine{ kind: .Remove; text: SliceFromText(bodyLine, 1); hasNewline: true })
+				oldSeen += 1
+			} else if c == b'+' {
+				if newSeen >= hh.newCount {
+					return .Err(DiffError.MalformedPatch("added line exceeds new hunk count"))
+				}
+				hunkLines.Push(PatchLine{ kind: .Add; text: SliceFromText(bodyLine, 1); hasNewline: true })
+				newSeen += 1
+			} else {
+				return .Err(DiffError.MalformedPatch("invalid hunk line prefix"))
+			}
+		}
+		// Consume no-newline markers that apply to the final line(s) of this hunk.
+		for i < rawCount && raw[i].text.Len() > 0 && raw[i].text.ByteAt(0) == b'\\' {
+			let markerLine = raw[i].text
+			i += 1
+			if hunkLines.Len() == 0 || !IsNoNewlineMarker(markerLine) {
+				return .Err(DiffError.MalformedPatch("invalid no-newline marker"))
+			}
+			let lastIdx = hunkLines.Len() - 1
+			let last = hunkLines[lastIdx]
+			if !last.hasNewline {
+				return .Err(DiffError.MalformedPatch("duplicate no-newline marker"))
+			}
+			hunkLines.Set(lastIdx, PatchLine{ kind: last.kind; text: last.text; hasNewline: false })
+		}
+		hunks.Push(Hunk{
+			oldStart: hh.oldStart
+			oldCount: hh.oldCount
+			newStart: hh.newStart
+			newCount: hh.newCount
+			lines: hunkLines
+		})
+	}
+	if hunks.Len() == 0 {
+		return .Err(DiffError.MalformedPatch("patch contains no hunks"))
+	}
+	.Ok(Patch{ oldPath: oldPath; newPath: newPath; hunks: hunks })
+}
+
+fun BuildEvents(ops: List[EditOp], oldSpans: List[Span], newSpans: List[Span]) -> List[UEvent] {
+	let events = List[UEvent].WithCapacity(ops.Len())
+	var i: I64 = 0
+	let n = ops.Len()
+	for i < n {
+		let op = ops[i]
+		match op.kind {
+			.Equal => {
+				let sp = oldSpans[op.oldIndex]
+				events.Push(UEvent{
+					kind: .Equal
+					fromOld: true
+					start: sp.start
+					end: sp.end
+					hasNewline: sp.hasNewline
+				})
+			}
+			.Delete => {
+				let sp = oldSpans[op.oldIndex]
+				events.Push(UEvent{
+					kind: .Delete
+					fromOld: true
+					start: sp.start
+					end: sp.end
+					hasNewline: sp.hasNewline
+				})
+			}
+			.Insert => {
+				let sp = newSpans[op.newIndex]
+				events.Push(UEvent{
+					kind: .Insert
+					fromOld: false
+					start: sp.start
+					end: sp.end
+					hasNewline: sp.hasNewline
+				})
+			}
+		}
+		i += 1
+	}
+	events
+}
+
+fun FormatRange(start: I64, count: I64) -> String {
+	if count == 1 { return start.ToString() }
+	start.ToString() + "," + count.ToString()
+}
+
+fun BuildUnifiedDiff(ops: List[EditOp], oldBytes: Slice[U8], oldSpans: List[Span], newBytes: Slice[U8], newSpans: List[Span], oldName: String, newName: String, opts: Options) -> String {
+	let events = BuildEvents(ops, oldSpans, newSpans)
+	let eventCount = events.Len()
+	let changes = List[I64].New()
+	var i: I64 = 0
+	for i < eventCount {
+		if events[i].kind != .Equal {
+			changes.Push(i)
+		}
+		i += 1
+	}
+	let sb = StringBuilder.New()
+	sb.Append("--- " + oldName + "\n")
+	sb.Append("+++ " + newName + "\n")
+	let ctx = opts.context
+	var ci: I64 = 0
+	var cursor: I64 = 0
+	var oldPos: I64 = 0
+	var newPos: I64 = 0
+	for ci < changes.Len() {
+		let firstChange = changes[ci]
+		let start = if firstChange > ctx { firstChange - ctx } else { 0 }
+		var lastCi = ci
+		for lastCi + 1 < changes.Len() {
+			let gap = changes[lastCi + 1] - changes[lastCi] - 1
+			if gap <= 2 * ctx {
+				lastCi += 1
+			} else {
+				break
+			}
+		}
+		let lastChange = changes[lastCi]
+		var end = lastChange + 1 + ctx
+		if end > eventCount {
+			end = eventCount
+		}
+		for cursor < start {
+			let ev = events[cursor]
+			if ev.kind != .Insert {
+				oldPos += 1
+			}
+			if ev.kind != .Delete {
+				newPos += 1
+			}
+			cursor += 1
+		}
+		var oldCount: I64 = 0
+		var newCount: I64 = 0
+		var si = start
+		for si < end {
+			let ev = events[si]
+			if ev.kind != .Insert {
+				oldCount += 1
+			}
+			if ev.kind != .Delete {
+				newCount += 1
+			}
+			si += 1
+		}
+		let oldStart = if oldCount == 0 { oldPos } else { oldPos + 1 }
+		let newStart = if newCount == 0 { newPos } else { newPos + 1 }
+		sb.Append("@@ -" + FormatRange(oldStart, oldCount) + " +" + FormatRange(newStart, newCount) + " @@\n")
+		var ei = start
+		for ei < end {
+			let ev = events[ei]
+			match ev.kind {
+				.Equal => sb.AppendByte(b' ')
+				.Delete => sb.AppendByte(b'-')
+				.Insert => sb.AppendByte(b'+')
+			}
+			let part = if ev.fromOld { oldBytes[ev.start..ev.end] } else { newBytes[ev.start..ev.end] }
+			sb.AppendSlice(part)
+			sb.AppendByte(b'\n')
+			if !ev.hasNewline {
+				sb.Append("\\ No newline at end of file\n")
+			}
+			ei += 1
+		}
+		oldPos += oldCount
+		newPos += newCount
+		cursor = end
+		ci = lastCi + 1
+	}
+	sb.Build()
+}
+
+/// Produces a unified diff with default `Options` and context = 3.
+pub fun UnifiedDiff(oldText: String, newText: String, oldName: String, newName: String) -> String ! DiffError {
+	UnifiedDiffWith(oldText, newText, oldName, newName, Options.Default())
+}
+
+/// Produces a unified diff with custom `Options`; returns `""` when inputs are identical.
+pub fun UnifiedDiffWith(oldText: String, newText: String, oldName: String, newName: String, opts: Options) -> String ! DiffError {
+	try ValidateOptions(opts)
+	let safeOld = try ValidatePatchPath(oldName)
+	let safeNew = try ValidatePatchPath(newName)
+	let oldBytes = oldText.Bytes()
+	let newBytes = newText.Bytes()
+	let oldSpans = SplitLineSpans(oldBytes)
+	let newSpans = SplitLineSpans(newBytes)
+	if oldSpans.Len() > opts.maxLines || newSpans.Len() > opts.maxLines {
+		return .Err(DiffError.LimitExceeded("line count exceeds maxLines"))
+	}
+	let result = DiffLineSpans(oldBytes, oldSpans, newBytes, newSpans, opts)
+	if result.editDistance == 0 { return .Ok("") }
+	.Ok(BuildUnifiedDiff(result.ops, oldBytes, oldSpans, newBytes, newSpans, safeOld, safeNew, opts))
+}
+
+/// Applies a unified diff to `original` with default `Options`.
+///
+/// An empty/whitespace-only patch is a no-op returning `original`. Hunks are strictly
+/// validated at their declared line positions (content and EOF-newline flags must match).
+pub fun ApplyPatch(original: String, patchText: String) -> String ! DiffError {
+	ApplyPatchWith(original, patchText, Options.Default())
+}
+
+/// Applies a unified diff to `original` with custom `Options`.
+pub fun ApplyPatchWith(original: String, patchText: String, opts: Options) -> String ! DiffError {
+	try ValidateOptions(opts)
+	if patchText.Trim().Len() == 0 { return .Ok(original) }
+	let patch = try ParseUnifiedDiffWith(patchText, opts)
+	let origLines = SplitLines(original)
+	if origLines.Len() > opts.maxLines {
+		return .Err(DiffError.LimitExceeded("original line count exceeds maxLines"))
+	}
+	let out = List[TextLine].New()
+	var cursor: I64 = 0
+	var hi: I64 = 0
+	let hunkCount = patch.hunks.Len()
+	for hi < hunkCount {
+		let hunk = patch.hunks[hi]
+		let expected = if hunk.oldCount == 0 { hunk.oldStart } else { hunk.oldStart - 1 }
+		if expected < cursor || expected > origLines.Len() {
+			return .Err(DiffError.ContextMismatch("hunk starts outside target bounds"))
+		}
+		let copyCount = expected - cursor
+		if out.Len() + copyCount > opts.maxLines {
+			return .Err(DiffError.LimitExceeded("patched output exceeds maxLines"))
+		}
+		for cursor < expected {
+			out.Push(origLines[cursor])
+			cursor += 1
+		}
+		var origIdx = expected
+		let lineCount = hunk.lines.Len()
+		var li: I64 = 0
+		for li < lineCount {
+			let pl = hunk.lines[li]
+			match pl.kind {
+				.Context => {
+					if origIdx >= origLines.Len() {
+						return .Err(DiffError.ContextMismatch("context line past end of target"))
+					}
+					let ol = origLines[origIdx]
+					if ol.text != pl.text || ol.hasNewline != pl.hasNewline {
+						return .Err(DiffError.ContextMismatch("context line does not match target"))
+					}
+					if out.Len() + 1 > opts.maxLines {
+						return .Err(DiffError.LimitExceeded("patched output exceeds maxLines"))
+					}
+					out.Push(ol)
+					origIdx += 1
+				}
+				.Remove => {
+					if origIdx >= origLines.Len() {
+						return .Err(DiffError.ContextMismatch("removed line past end of target"))
+					}
+					let ol = origLines[origIdx]
+					if ol.text != pl.text || ol.hasNewline != pl.hasNewline {
+						return .Err(DiffError.ContextMismatch("removed line does not match target"))
+					}
+					origIdx += 1
+				}
+				.Add => {
+					if out.Len() + 1 > opts.maxLines {
+						return .Err(DiffError.LimitExceeded("patched output exceeds maxLines"))
+					}
+					out.Push(TextLine{ text: pl.text; hasNewline: pl.hasNewline })
+				}
+			}
+			li += 1
+		}
+		cursor = origIdx
+		hi += 1
+	}
+	let tailCount = origLines.Len() - cursor
+	if out.Len() + tailCount > opts.maxLines {
+		return .Err(DiffError.LimitExceeded("patched output exceeds maxLines"))
+	}
+	for cursor < origLines.Len() {
+		out.Push(origLines[cursor])
+		cursor += 1
+	}
+	.Ok(JoinLines(out))
+}

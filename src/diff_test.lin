@@ -1,0 +1,350 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.strings
+import std.testing
+
+fun MustDiffLines(t: ^testing.Test, oldText: String, newText: String) -> DiffResult {
+	match DiffLines(oldText, newText) {
+		.Ok(r) => r
+		.Err(e) => {
+			t.Fail("unexpected DiffLines error: " + e.ToString())
+			DiffResult{ ops: List[EditOp].New(); usedFallback: false; editDistance: 0 }
+		}
+	}
+}
+
+fun MustUnified(t: ^testing.Test, oldText: String, newText: String, oldName: String, newName: String) -> String {
+	match UnifiedDiff(oldText, newText, oldName, newName) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("unexpected UnifiedDiff error: " + e.ToString())
+			""
+		}
+	}
+}
+
+fun MustApply(t: ^testing.Test, original: String, patch: String) -> String {
+	match ApplyPatch(original, patch) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("unexpected ApplyPatch error: " + e.ToString())
+			""
+		}
+	}
+}
+
+fun AssertDiffErrorKind(t: ^testing.Test, r: Patch ! DiffError, expected: DiffErrorKind) {
+	match r {
+		.Ok(_) => t.Fail("expected error kind " + expected.ToString() + " but got Ok")
+		.Err(e) => {
+			t.Equal(e.kind, expected)
+			t.Assert(StartsWithDiffPrefix(e.ToString()), "error ToString must start with 'diff: ': " + e.ToString())
+		}
+	}
+}
+
+fun AssertApplyErrorKind(t: ^testing.Test, r: String ! DiffError, expected: DiffErrorKind) {
+	match r {
+		.Ok(_) => t.Fail("expected error kind " + expected.ToString() + " but got Ok")
+		.Err(e) => {
+			t.Equal(e.kind, expected)
+			t.Assert(StartsWithDiffPrefix(e.ToString()), "error ToString must start with 'diff: ': " + e.ToString())
+		}
+	}
+}
+
+fun StartsWithDiffPrefix(s: String) -> Bool {
+	if s.Len() < 6 { return false }
+	s.ByteAt(0) == b'd' && s.ByteAt(1) == b'i' && s.ByteAt(2) == b'f' && s.ByteAt(3) == b'f' && s.ByteAt(4) == b':' && s.ByteAt(5) == b' '
+}
+
+@Test
+fun TestGoldenUnifiedDiffRoundtrip(t: ^testing.Test) {
+	let oldText = "alpha\nbeta\ngamma\n"
+	let newText = "alpha\nBETA\ngamma\ndelta\n"
+	let expected = "--- a/sample.txt\n+++ b/sample.txt\n@@ -1,3 +1,4 @@\n alpha\n-beta\n+BETA\n gamma\n+delta\n"
+	let patch = MustUnified(t, oldText, newText, "a/sample.txt", "b/sample.txt")
+	t.Equal(patch, expected)
+	t.Equal(MustApply(t, oldText, patch), newText)
+
+	// Identical inputs produce an empty unified diff and applying it is a no-op.
+	let same = MustUnified(t, oldText, oldText, "a/sample.txt", "b/sample.txt")
+	t.Equal(same, "")
+	t.Equal(MustApply(t, oldText, same), oldText)
+}
+
+@Test
+fun TestApplyPatchSuccessAndMultiHunk(t: ^testing.Test) {
+	let sbOld = StringBuilder.New()
+	let sbNew = StringBuilder.New()
+	var i: I64 = 1
+	for i <= 24 {
+		let line = "line-" + i.ToString()
+		sbOld.Append(line + "\n")
+		if i == 3 {
+			sbNew.Append("line-3-changed\n")
+		} else if i == 12 {
+			sbNew.Append("line-12-changed\n")
+		} else if i == 21 {
+			// deleted line
+		} else if i == 22 {
+			sbNew.Append("line-22\ninserted-after-22\n")
+		} else {
+			sbNew.Append(line + "\n")
+		}
+		i += 1
+	}
+	let oldText = sbOld.Build()
+	let newText = sbNew.Build()
+	let patch = MustUnified(t, oldText, newText, "a/multi.txt", "b/multi.txt")
+	let parsed = match ParseUnifiedDiff(patch) {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail("parse failed: " + e.ToString())
+			Patch{ oldPath: ""; newPath: ""; hunks: List[Hunk].New() }
+		}
+	}
+	t.Assert(parsed.hunks.Len() >= 2, "24-line file with 3 separated edits should emit multiple hunks")
+	t.Equal(parsed.oldPath, "a/multi.txt")
+	t.Equal(parsed.newPath, "b/multi.txt")
+	t.Equal(MustApply(t, oldText, patch), newText)
+
+	// Applying the same patch to a target whose context no longer matches must fail.
+	let wrong = "wrong-1\nwrong-2\nwrong-3\n"
+	AssertApplyErrorKind(t, ApplyPatch(wrong, patch), .ContextMismatch)
+}
+
+@Test
+fun TestApplyPatchMalformedAndContextFailures(t: ^testing.Test) {
+	let oldText = "one\ntwo\nthree\nfour\n"
+
+	// Malformed hunk header (bad new range).
+	let badHeader = "--- a/f\n+++ b/f\n@@ -1 +x @@\n-one\n+ONE\n"
+	AssertApplyErrorKind(t, ApplyPatch(oldText, badHeader), .MalformedPatch)
+
+	// Missing closing @@ marker.
+	let badTrailer = "--- a/f\n+++ b/f\n@@ -1 +1\n-one\n+ONE\n"
+	AssertApplyErrorKind(t, ApplyPatch(oldText, badTrailer), .MalformedPatch)
+
+	// Declared old count exceeds available body lines (truncated hunk).
+	let truncated = "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n one\n"
+	AssertApplyErrorKind(t, ApplyPatch(oldText, truncated), .MalformedPatch)
+
+	// Invalid body prefix character.
+	let badPrefix = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n*one\n+ONE\n"
+	AssertApplyErrorKind(t, ApplyPatch(oldText, badPrefix), .MalformedPatch)
+
+	// Header without any hunks.
+	let noHunks = "--- a/f\n+++ b/f\n"
+	AssertApplyErrorKind(t, ApplyPatch(oldText, noHunks), .MalformedPatch)
+
+	// Removed line content mismatch at the declared position.
+	let good = MustUnified(t, oldText, "one\nTWO\nthree\nfour\n", "a/f", "b/f")
+	let mismatchRemove = "--- a/f\n+++ b/f\n@@ -2 +2 @@\n-two-WRONG\n+TWO\n"
+	AssertApplyErrorKind(t, ApplyPatch(oldText, mismatchRemove), .ContextMismatch)
+
+	// Context line mismatch.
+	let mismatchContext = "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n one\n-two-WRONG\n+TWO\n three\n"
+	AssertApplyErrorKind(t, ApplyPatch(oldText, mismatchContext), .ContextMismatch)
+
+	// Valid patch still applies cleanly after the failure cases.
+	t.Equal(MustApply(t, oldText, good), "one\nTWO\nthree\nfour\n")
+
+	// Empty or whitespace-only patch is a no-op.
+	t.Equal(MustApply(t, oldText, ""), oldText)
+	t.Equal(MustApply(t, oldText, "  \n\t\n"), oldText)
+}
+
+@Test
+fun TestPathTraversalRejection(t: ^testing.Test) {
+	let body = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n"
+	let safeTail = "@@ -1 +1 @@\n-a\n+b\n"
+	let cases: List[String] = []
+	cases.Push("--- ../evil.txt\n+++ b/evil.txt\n" + safeTail)
+	cases.Push("--- a/../../etc/passwd\n+++ b/out\n" + safeTail)
+	cases.Push("--- a/f\n+++ ../evil.txt\n" + safeTail)
+	cases.Push("--- /etc/passwd\n+++ b/out\n" + safeTail)
+	cases.Push("--- a/f\n+++ C:\\tmp\\out.txt\n" + safeTail)
+	cases.Push("--- ..\\evil.txt\n+++ b/out\n" + safeTail)
+	cases.Push("--- a/..\n+++ b/out\n" + safeTail)
+	var i: I64 = 0
+	for i < cases.Len() {
+		AssertDiffErrorKind(t, ParseUnifiedDiff(cases[i]), .PathTraversal)
+		AssertApplyErrorKind(t, ApplyPatch("a\n", cases[i]), .PathTraversal)
+		i += 1
+	}
+	// Normal paths (including a tab-separated timestamp suffix) remain accepted.
+	let stamped = "--- a/plain.txt\t2026-01-01 00:00:00 +0000\n+++ b/plain.txt\t2026-01-01 00:00:00 +0000\n" + safeTail
+	match ParseUnifiedDiff(stamped) {
+		.Ok(p) => {
+			t.Equal(p.oldPath, "a/plain.txt")
+			t.Equal(p.newPath, "b/plain.txt")
+		}
+		.Err(e) => t.Fail("stamped header should parse: " + e.ToString())
+	}
+	t.Equal(MustApply(t, "a\n", body), "b\n")
+	// Generation also rejects traversal paths.
+	AssertApplyErrorKind(t, UnifiedDiff("a\n", "b\n", "../old", "b/new"), .PathTraversal)
+}
+
+@Test
+fun TestEmptyFilesAndNoNewlineAtEof(t: ^testing.Test) {
+	// Empty -> empty.
+	t.Equal(MustUnified(t, "", "", "a/empty", "b/empty"), "")
+	t.Equal(MustApply(t, "", ""), "")
+	t.Equal(MustDiffLines(t, "", "").editDistance, 0)
+
+	// Empty -> one line.
+	let addPatch = MustUnified(t, "", "a\n", "a/new", "b/new")
+	t.Equal(addPatch, "--- a/new\n+++ b/new\n@@ -0,0 +1 @@\n+a\n")
+	t.Equal(MustApply(t, "", addPatch), "a\n")
+
+	// One line -> empty.
+	let delPatch = MustUnified(t, "a\n", "", "a/old", "b/old")
+	t.Equal(delPatch, "--- a/old\n+++ b/old\n@@ -1 +0,0 @@\n-a\n")
+	t.Equal(MustApply(t, "a\n", delPatch), "")
+
+	// EOF newline-only change (same text, newline added).
+	let addNl = MustUnified(t, "a", "a\n", "a/f", "b/f")
+	let expectedAddNl = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n"
+	t.Equal(addNl, expectedAddNl)
+	t.Equal(MustApply(t, "a", addNl), "a\n")
+
+	// EOF newline removed.
+	let delNl = MustUnified(t, "a\n", "a", "a/f", "b/f")
+	let expectedDelNl = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+a\n\\ No newline at end of file\n"
+	t.Equal(delNl, expectedDelNl)
+	t.Equal(MustApply(t, "a\n", delNl), "a")
+
+	// Last content line changed while preserving missing EOF newline.
+	let noNl = MustUnified(t, "a\nb", "a\nc", "a/f", "b/f")
+	t.Equal(noNl, "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n")
+	t.Equal(MustApply(t, "a\nb", noNl), "a\nc")
+
+	// Both no newline, different text.
+	let bothNoNl = MustUnified(t, "x", "y", "a/f", "b/f")
+	t.Equal(MustApply(t, "x", bothNoNl), "y")
+
+	// Identical no-newline text yields no diff and round-trips.
+	t.Equal(MustUnified(t, "tail", "tail", "a/f", "b/f"), "")
+	t.Equal(MustApply(t, "tail", ""), "tail")
+
+	// Context/remove newline-flag mismatch is rejected strictly.
+	AssertApplyErrorKind(t, ApplyPatch("a\n", addNl), .ContextMismatch)
+}
+
+@Test
+fun TestCrlfPolicyAndLineModel(t: ^testing.Test) {
+	let crlf = "alpha\r\nbeta\r\ngamma\r\n"
+	let lf = "alpha\nbeta\ngamma\n"
+	let lines = SplitLines(crlf)
+	t.Equal(lines.Len(), 3 as I64)
+	t.Equal(lines[0].text, "alpha")
+	t.Assert(lines[0].hasNewline)
+	t.Equal(JoinLines(lines), lf)
+	// CRLF and LF logical content are equal under the documented normalization policy.
+	t.Equal(MustUnified(t, crlf, lf, "a/f", "b/f"), "")
+	t.Equal(MustDiffLines(t, crlf, lf).editDistance, 0)
+
+	// Diff generated from CRLF inputs applies to CRLF original and yields LF-normalized output.
+	let patch = MustUnified(t, crlf, "alpha\r\nBETA\r\ngamma\r\n", "a/f", "b/f")
+	t.Equal(MustApply(t, crlf, patch), "alpha\nBETA\ngamma\n")
+
+	// Splitting edge cases.
+	t.Equal(SplitLines("").Len(), 0 as I64)
+	let oneEmpty = SplitLines("\n")
+	t.Equal(oneEmpty.Len(), 1 as I64)
+	t.Equal(oneEmpty[0].text, "")
+	t.Assert(oneEmpty[0].hasNewline)
+	let trailing = SplitLines("a\n")
+	t.Equal(trailing.Len(), 1 as I64)
+	t.Assert(trailing[0].hasNewline)
+	let noTrailing = SplitLines("a")
+	t.Equal(noTrailing.Len(), 1 as I64)
+	t.Assert(!noTrailing[0].hasNewline)
+}
+
+@Test
+fun TestLimitsAndBoundaries(t: ^testing.Test) {
+	let defaults = Options.Default()
+	t.Equal(defaults.maxLines, 100000 as I64)
+	t.Equal(defaults.maxEditDistance, 128 as I64)
+	t.Equal(defaults.context, 3 as I64)
+
+	// Custom maxLines boundary: exactly limit succeeds, limit + 1 rejected on either side.
+	let opts = Options{ maxLines: 3 }
+	let three = "a\nb\nc\n"
+	let four = "a\nb\nc\nd\n"
+	match DiffLinesWith(three, three, opts) {
+		.Ok(r) => t.Equal(r.editDistance, 0)
+		.Err(e) => t.Fail("3 lines at maxLines=3 should pass: " + e.ToString())
+	}
+	match DiffLinesWith(four, three, opts) {
+		.Ok(_) => t.Fail("old side 4 lines at maxLines=3 must fail")
+		.Err(e) => {
+			t.Equal(e.kind, .LimitExceeded)
+			t.Assert(StartsWithDiffPrefix(e.ToString()))
+		}
+	}
+	match DiffLinesWith(three, four, opts) {
+		.Ok(_) => t.Fail("new side 4 lines at maxLines=3 must fail")
+		.Err(e) => t.Equal(e.kind, .LimitExceeded)
+	}
+
+	// Default 100,000-line boundary: 100,000 identical lines pass, 100,001 rejected.
+	let s100k = "x\n".Repeat(100000)
+	match DiffLines(s100k, s100k) {
+		.Ok(r) => t.Equal(r.editDistance, 0)
+		.Err(e) => t.Fail("100000 lines must pass default maxLines: " + e.ToString())
+	}
+	let s100k1 = "x\n".Repeat(100001)
+	match DiffLines(s100k1, s100k1) {
+		.Ok(_) => t.Fail("100001 lines must be rejected by default maxLines")
+		.Err(e) => t.Equal(e.kind, .LimitExceeded)
+	}
+
+	// Token limit boundary for word diff.
+	let wordOpts = Options{ maxTokens: 3 }
+	match DiffWordsWith("aa bb", "aa bb", wordOpts) {
+		.Ok(r) => t.Equal(r.editDistance, 0)
+		.Err(e) => t.Fail("3 word tokens at maxTokens=3 should pass: " + e.ToString())
+	}
+	match DiffWordsWith("aa bb cc", "aa bb", wordOpts) {
+		.Ok(_) => t.Fail("5 word tokens at maxTokens=3 must fail")
+		.Err(e) => t.Equal(e.kind, .LimitExceeded)
+	}
+
+	// Patch line limit.
+	let patch = MustUnified(t, "a\n", "b\n", "a/f", "b/f")
+	let tinyPatchOpts = Options{ maxPatchLines: 2 }
+	match ApplyPatchWith("a\n", patch, tinyPatchOpts) {
+		.Ok(_) => t.Fail("patch with >2 lines must fail maxPatchLines=2")
+		.Err(e) => t.Equal(e.kind, .LimitExceeded)
+	}
+
+	// Output line limit during apply.
+	let growPatch = MustUnified(t, "a\n", "a\nb\nc\nd\n", "a/f", "b/f")
+	match ApplyPatchWith("a\n", growPatch, Options{ maxLines: 3 }) {
+		.Ok(_) => t.Fail("patched output > maxLines must fail")
+		.Err(e) => t.Equal(e.kind, .LimitExceeded)
+	}
+
+	// Invalid options rejected before work.
+	match DiffLinesWith("a\n", "b\n", Options{ context: -1 }) {
+		.Ok(_) => t.Fail("negative context must be rejected")
+		.Err(e) => {
+			t.Equal(e.kind, .InvalidInput)
+			t.Assert(StartsWithDiffPrefix(e.ToString()))
+		}
+	}
+}
+
+@Test
+fun TestErrorToStringFormat(t: ^testing.Test) {
+	let e1 = DiffError.MalformedPatch("bad hunk")
+	t.Equal(e1.ToString(), "diff: malformed patch: bad hunk")
+	let e2 = DiffError.New(.PathTraversal, "..")
+	t.Equal(e2.ToString(), "diff: path traversal: ..")
+	let e3 = DiffError.ContextMismatch("")
+	t.Equal(e3.ToString(), "diff: context mismatch")
+}

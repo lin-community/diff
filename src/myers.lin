@@ -1,0 +1,320 @@
+//! Myers O(ND) divide-and-conquer (linear-space) diff core over byte spans.
+//!
+//! Only two frontier vectors are kept per bisection step (no O(D^2) trace matrix), and the
+//! workspace buffers are reused across recursive splits. The search is capped at
+//! `maxEditDistance`; ranges exceeding the cap fall back to a bounded linear-time block
+//! replacement (delete whole old range, insert whole new range) so pathological all-different
+//! inputs cannot degrade into O(N^2).
+
+const MAX_RECURSION_DEPTH: I64 = 96
+
+struct Workspace {
+	v1: List[I64]
+	v2: List[I64]
+	s1: List[I64]
+	s2: List[I64]
+	gen: List[I64]
+	offset: I64
+	size: I64
+}
+
+struct SplitResult {
+	found: Bool
+	x: I64
+	y: I64
+}
+
+fun MakeFilledI64(n: I64, fill: I64) -> List[I64] {
+	let out = List[I64].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push(fill)
+		i += 1
+	}
+	out
+}
+
+fun MakeWorkspace(maxCap: I64) -> Workspace {
+	let size = 2 * maxCap + 5
+	let v1 = MakeFilledI64(size, -1)
+	let v2 = MakeFilledI64(size, -1)
+	let s1 = MakeFilledI64(size, 0)
+	let s2 = MakeFilledI64(size, 0)
+	let gen = List[I64].WithCapacity(1)
+	gen.Push(0)
+	Workspace{
+		v1: v1
+		v2: v2
+		s1: s1
+		s2: s2
+		gen: gen
+		offset: maxCap + 2
+		size: size
+	}
+}
+
+@NoGC
+fun ResetWorkspace(ws: Workspace) {
+	let g = ws.gen[0] + 1
+	ws.gen.Set(0, g)
+	ws.v1.Set(ws.offset + 1, 0)
+	ws.v2.Set(ws.offset + 1, 0)
+	ws.s1.Set(ws.offset + 1, g)
+	ws.s2.Set(ws.offset + 1, g)
+}
+
+fun PushEqualRun(out: List[EditOp], aStart: I64, bStart: I64, count: I64) {
+	var i: I64 = 0
+	for i < count {
+		out.Push(EditOp{ kind: .Equal; oldIndex: aStart + i; newIndex: bStart + i })
+		i += 1
+	}
+}
+
+fun PushDeleteRun(out: List[EditOp], aStart: I64, count: I64) {
+	var i: I64 = 0
+	for i < count {
+		out.Push(EditOp{ kind: .Delete; oldIndex: aStart + i; newIndex: -1 })
+		i += 1
+	}
+}
+
+fun PushInsertRun(out: List[EditOp], bStart: I64, count: I64) {
+	var i: I64 = 0
+	for i < count {
+		out.Push(EditOp{ kind: .Insert; oldIndex: -1; newIndex: bStart + i })
+		i += 1
+	}
+}
+
+fun PushReplaceBlock(out: List[EditOp], aStart: I64, aEnd: I64, bStart: I64, bEnd: I64) {
+	PushDeleteRun(out, aStart, aEnd - aStart)
+	PushInsertRun(out, bStart, bEnd - bStart)
+}
+
+/// Finds a middle-snake split point for `aSpans[aLo..aHi]` vs `bSpans[bLo..bHi]`.
+@NoGC
+fun FindMiddleSplit(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: List[Span], aLo: I64, aHi: I64, bLo: I64, bHi: I64, deltaLimit: I64, maxEditDistance: I64, ws: Workspace) -> SplitResult {
+	let n = aHi - aLo
+	let m = bHi - bLo
+	let delta = n - m
+	if delta < -deltaLimit || delta > deltaLimit {
+		return SplitResult{ found: false; x: 0; y: 0 }
+	}
+	let maxMid = (n + m + 1) / 2
+	let cap = if maxEditDistance < maxMid { maxEditDistance } else { maxMid }
+	if cap < 0 { return SplitResult{ found: false; x: 0; y: 0 } }
+	ResetWorkspace(ws)
+	let g = ws.gen[0]
+	let offset = ws.offset
+	let v1 = ws.v1
+	let v2 = ws.v2
+	let s1 = ws.s1
+	let s2 = ws.s2
+	let front = delta % 2 != 0
+	var k1start: I64 = 0
+	var k1end: I64 = 0
+	var k2start: I64 = 0
+	var k2end: I64 = 0
+	var d: I64 = 0
+	for d <= cap {
+		// Forward search along diagonals k1 = x - y.
+		var k1 = -d + k1start
+		for k1 <= d - k1end {
+			let k1o = offset + k1
+			var x1: I64 = 0
+			let lm = if s1[k1o - 1] == g { v1[k1o - 1] } else { -1 }
+			let rp = if s1[k1o + 1] == g { v1[k1o + 1] } else { -1 }
+			if k1 == -d || k1 != d && lm < rp {
+				x1 = rp
+			} else {
+				x1 = lm + 1
+			}
+			var y1 = x1 - k1
+			for x1 < n && y1 < m && SpanEq(ab, aSpans[aLo + x1], bb, bSpans[bLo + y1]) {
+				x1 += 1
+				y1 += 1
+			}
+			v1.Set(k1o, x1)
+			s1.Set(k1o, g)
+			if x1 > n {
+				k1end += 2
+			} else if y1 > m {
+				k1start += 2
+			} else if front {
+				let k2 = delta - k1
+				if k2 >= -(d - 1) && k2 <= d - 1 {
+					let k2o = offset + k2
+					if s2[k2o] == g {
+						let x2 = n - v2[k2o]
+						if x1 >= x2 { return SplitResult{ found: true; x: x1; y: y1 } }
+					}
+				}
+			}
+			k1 += 2
+		}
+		// Reverse search along diagonals k2 = x - y measured from the ends.
+		var k2 = -d + k2start
+		for k2 <= d - k2end {
+			let k2o = offset + k2
+			var x2: I64 = 0
+			let lm2 = if s2[k2o - 1] == g { v2[k2o - 1] } else { -1 }
+			let rp2 = if s2[k2o + 1] == g { v2[k2o + 1] } else { -1 }
+			if k2 == -d || k2 != d && lm2 < rp2 {
+				x2 = rp2
+			} else {
+				x2 = lm2 + 1
+			}
+			var y2 = x2 - k2
+			for x2 < n && y2 < m && SpanEq(ab, aSpans[aHi - x2 - 1], bb, bSpans[bHi - y2 - 1]) {
+				x2 += 1
+				y2 += 1
+			}
+			v2.Set(k2o, x2)
+			s2.Set(k2o, g)
+			if x2 > n {
+				k2end += 2
+			} else if y2 > m {
+				k2start += 2
+			} else if !front {
+				let kk1 = delta - k2
+				if kk1 >= -d && kk1 <= d {
+					let k1o = offset + kk1
+					if s1[k1o] == g {
+						let x1 = v1[k1o]
+						let y1 = x1 - kk1
+						let x2f = n - x2
+						if x1 >= x2f { return SplitResult{ found: true; x: x1; y: y1 } }
+					}
+				}
+			}
+			k2 += 2
+		}
+		d += 1
+	}
+	SplitResult{ found: false; x: 0; y: 0 }
+}
+
+/// Recursively diffs span ranges, appending operations to `out`.
+/// Returns `true` when any subrange used the bounded block-replace fallback.
+fun DiffRange(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: List[Span], aLoIn: I64, aHiIn: I64, bLoIn: I64, bHiIn: I64, deltaLimit: I64, maxEditDistance: I64, depth: I64, ws: Workspace, out: List[EditOp]) -> Bool {
+	var aLo = aLoIn
+	var aHi = aHiIn
+	var bLo = bLoIn
+	var bHi = bHiIn
+	// Trim common prefix (emits equal ops immediately).
+	for aLo < aHi && bLo < bHi && SpanEq(ab, aSpans[aLo], bb, bSpans[bLo]) {
+		out.Push(EditOp{ kind: .Equal; oldIndex: aLo; newIndex: bLo })
+		aLo += 1
+		bLo += 1
+	}
+	// Trim common suffix (emitted after the middle diff).
+	var sa = aHi
+	var sb = bHi
+	for sa > aLo && sb > bLo && SpanEq(ab, aSpans[sa - 1], bb, bSpans[sb - 1]) {
+		sa -= 1
+		sb -= 1
+	}
+	let suffix = aHi - sa
+	if aLo == sa {
+		PushInsertRun(out, bLo, sb - bLo)
+		PushEqualRun(out, sa, sb, suffix)
+		return false
+	}
+	if bLo == sb {
+		PushDeleteRun(out, aLo, sa - aLo)
+		PushEqualRun(out, sa, sb, suffix)
+		return false
+	}
+	if depth >= MAX_RECURSION_DEPTH || maxEditDistance <= 0 {
+		PushReplaceBlock(out, aLo, sa, bLo, sb)
+		PushEqualRun(out, sa, sb, suffix)
+		return true
+	}
+	let n = sa - aLo
+	let m = sb - bLo
+	let split = FindMiddleSplit(ab, aSpans, bb, bSpans, aLo, sa, bLo, sb, deltaLimit, maxEditDistance, ws)
+	if !split.found {
+		PushReplaceBlock(out, aLo, sa, bLo, sb)
+		PushEqualRun(out, sa, sb, suffix)
+		return true
+	}
+	let sx = split.x
+	let sy = split.y
+	// Degenerate split guards: never recurse on an unchanged range.
+	if sx <= 0 && sy <= 0 || sx >= n && sy >= m {
+		PushReplaceBlock(out, aLo, sa, bLo, sb)
+		PushEqualRun(out, sa, sb, suffix)
+		return true
+	}
+	let usedLeft = DiffRange(ab, aSpans, bb, bSpans, aLo, aLo + sx, bLo, bLo + sy, deltaLimit, maxEditDistance, depth + 1, ws, out)
+	let usedRight = DiffRange(ab, aSpans, bb, bSpans, aLo + sx, sa, bLo + sy, sb, deltaLimit, maxEditDistance, depth + 1, ws, out)
+	PushEqualRun(out, sa, sb, suffix)
+	usedLeft || usedRight
+}
+
+/// Runs the bounded linear-space Myers diff over byte spans referencing `oldBytes`/`newBytes`.
+fun DiffSpans(oldBytes: Slice[U8], oldSpans: List[Span], newBytes: Slice[U8], newSpans: List[Span], maxEditDistance: I64) -> DiffResult {
+	let aLen = oldSpans.Len()
+	let bLen = newSpans.Len()
+	let half = (aLen + bLen + 1) / 2
+	var searchCap = maxEditDistance
+	if searchCap > half {
+		searchCap = half
+	}
+	if searchCap < 0 {
+		searchCap = 0
+	}
+	let ws = MakeWorkspace(searchCap)
+	let out = List[EditOp].WithCapacity(aLen + bLen)
+	let usedFallback = DiffRange(oldBytes, oldSpans, newBytes, newSpans, 0, aLen, 0, bLen, maxEditDistance, searchCap, 0, ws, out)
+	var distance: I64 = 0
+	var i: I64 = 0
+	let count = out.Len()
+	for i < count {
+		if out[i].kind != .Equal {
+			distance += 1
+		}
+		i += 1
+	}
+	DiffResult{ ops: out; usedFallback: usedFallback; editDistance: distance }
+}
+
+/// Convenience diff over pre-tokenized string keys (used by token oracles and external callers).
+pub fun DiffKeys(oldKeys: Slice[String], newKeys: Slice[String], maxEditDistance: I64) -> DiffResult {
+	let ob = StringBuilder.New()
+	var i: I64 = 0
+	for i < oldKeys.Len() {
+		ob.Append(oldKeys[i])
+		i += 1
+	}
+	let oldStr = ob.Build()
+	let oldBytes = oldStr.Bytes()
+	let oldSpans = List[Span].WithCapacity(oldKeys.Len())
+	var pos: I64 = 0
+	i = 0
+	for i < oldKeys.Len() {
+		let start = pos
+		pos += oldKeys[i].Len()
+		oldSpans.Push(MakeSpan(oldBytes, start, pos, true))
+		i += 1
+	}
+	let nb = StringBuilder.New()
+	i = 0
+	for i < newKeys.Len() {
+		nb.Append(newKeys[i])
+		i += 1
+	}
+	let newStr = nb.Build()
+	let newBytes = newStr.Bytes()
+	let newSpans = List[Span].WithCapacity(newKeys.Len())
+	pos = 0
+	i = 0
+	for i < newKeys.Len() {
+		let start = pos
+		pos += newKeys[i].Len()
+		newSpans.Push(MakeSpan(newBytes, start, pos, true))
+		i += 1
+	}
+	DiffSpans(oldBytes, oldSpans, newBytes, newSpans, maxEditDistance)
+}

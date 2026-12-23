@@ -1,0 +1,62 @@
+//! Internal byte-span line/token views and equality helpers used by the zero-allocation diff path.
+
+struct Span {
+	start: I64
+	end: I64
+	hasNewline: Bool
+	hash: U64
+}
+
+@NoGC
+fun HashBytes(bs: Slice[U8], start: I64, end: I64, hasNewline: Bool) -> U64 {
+	var h: U64 = 14695981039346656037 as U64
+	var i = start
+	for i < end {
+		h = (h ^ bs[i] as U64) * 1099511628211 as U64
+		i += 1
+	}
+	let flag: U64 = if hasNewline { 1 as U64 } else { 2 as U64 }
+	h = (h ^ flag) * 1099511628211 as U64
+	h
+}
+
+@NoGC
+fun MakeSpan(bs: Slice[U8], start: I64, end: I64, hasNewline: Bool) -> Span {
+	Span{
+		start: start
+		end: end
+		hasNewline: hasNewline
+		hash: HashBytes(bs, start, end, hasNewline)
+	}
+}
+
+@NoGC
+fun SpanEq(ab: Slice[U8], a: Span, bb: Slice[U8], b: Span) -> Bool {
+	if a.hash != b.hash || a.hasNewline != b.hasNewline { return false }
+	let alen = a.end - a.start
+	if alen != b.end - b.start { return false }
+	var i: I64 = 0
+	for i < alen {
+		if ab[a.start + i] != bb[b.start + i] { return false }
+		i += 1
+	}
+	true
+}
+
+@NoGC
+fun SpanBytesEq(ab: Slice[U8], a: Span, bb: Slice[U8], b: Span) -> Bool {
+	if a.hash != b.hash { return false }
+	let alen = a.end - a.start
+	if alen != b.end - b.start { return false }
+	var i: I64 = 0
+	for i < alen {
+		if ab[a.start + i] != bb[b.start + i] { return false }
+		i += 1
+	}
+	true
+}
+
+fun SpanText(bs: Slice[U8], span: Span) -> String {
+	if span.end <= span.start { return "" }
+	String.FromBytes(bs[span.start..span.end])
+}

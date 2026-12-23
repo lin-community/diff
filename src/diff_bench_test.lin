@@ -1,0 +1,269 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun BenchBuildLinePair(n: I64, prefix: String, changeEvery: I64, salt: I64) -> struct(String, String) {
+	let oldSb = StringBuilder.New()
+	let newSb = StringBuilder.New()
+	var i: I64 = 0
+	for i < n {
+		oldSb.Append(prefix)
+		oldSb.AppendI64(i)
+		oldSb.AppendByte(b'\n')
+		newSb.Append(prefix)
+		if i % changeEvery == 0 {
+			newSb.Append("mod-")
+			newSb.AppendI64(i * salt + salt)
+		} else {
+			newSb.AppendI64(i)
+		}
+		newSb.AppendByte(b'\n')
+		i += 1
+	}
+	.(oldSb.Build(), newSb.Build())
+}
+
+fun BenchBuildWordPair(tokenCount: I64, changeEvery: I64, salt: I64) -> struct(String, String) {
+	let oldSb = StringBuilder.New()
+	let newSb = StringBuilder.New()
+	var i: I64 = 0
+	for i < tokenCount {
+		if i > 0 {
+			oldSb.AppendByte(b' ')
+			newSb.AppendByte(b' ')
+		}
+		oldSb.Append("w")
+		oldSb.AppendI64(i % 97)
+		if i % changeEvery == 0 {
+			newSb.Append("changed")
+			newSb.AppendI64(i * salt + salt)
+		} else {
+			newSb.Append("w")
+			newSb.AppendI64(i % 97)
+		}
+		i += 1
+	}
+	.(oldSb.Build(), newSb.Build())
+}
+
+fun BenchBuildCharPair(charCount: I64, changeEvery: I64, salt: I64) -> struct(String, String) {
+	let oldSb = StringBuilder.New()
+	let newSb = StringBuilder.New()
+	var i: I64 = 0
+	for i < charCount {
+		let code = b'a' + (i % 26 as I64) as U8
+		oldSb.AppendByte(code)
+		if i % changeEvery == 0 {
+			newSb.AppendByte(b'A' + ((i + salt) % 26 as I64) as U8)
+		} else {
+			newSb.AppendByte(code)
+		}
+		i += 1
+	}
+	.(oldSb.Build(), newSb.Build())
+}
+
+@Bench
+fun BenchMyersDiff1000Lines5PctChange(b: ^testing.Bench) {
+	let olds: List[String] = []
+	let news: List[String] = []
+	var k: I64 = 0
+	for k < 4 {
+		let pair = BenchBuildLinePair(1000, "line-", 20, k + 1)
+		olds.Push(pair.0)
+		news.Push(pair.1)
+		k += 1
+	}
+	let opts = Options.Default()
+	let sink: List[I64] = [0]
+	let counter: List[I64] = [0]
+	b.SetBytes(olds[0].Len())
+	b.Iter(() => {
+		let idx = counter[0] % 4
+		let r = match DiffLinesWith(olds[idx], news[idx], opts) {
+			.Ok(v) => v
+			.Err(e) => panic ("bench DiffLinesWith failed: " + e.ToString())
+		}
+		b.Keep(r.editDistance)
+		sink.Set(0, sink[0] + r.editDistance + r.ops.Len())
+		counter.Set(0, counter[0] + 1)
+	})
+	if sink[0] <= 0 {
+		panic "bench sink was not updated"
+	}
+	b.Keep(sink[0])
+}
+
+fun BenchBuildDisjoint(n: I64, tag: String) -> String {
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	for i < n {
+		sb.Append(tag)
+		sb.AppendByte(b'-')
+		sb.AppendI64(i)
+		sb.AppendByte(b'\n')
+		i += 1
+	}
+	sb.Build()
+}
+
+@Bench
+fun BenchTenThousandAllDifferentFallback(b: ^testing.Bench) {
+	let olds: List[String] = []
+	let news: List[String] = []
+	var k: I64 = 0
+	for k < 2 {
+		olds.Push(BenchBuildDisjoint(10000, "old" + k.ToString()))
+		news.Push(BenchBuildDisjoint(10000, "new" + k.ToString()))
+		k += 1
+	}
+	let opts = Options.Default()
+	let sink: List[I64] = [0]
+	let counter: List[I64] = [0]
+	b.SetBytes(olds[0].Len())
+	b.Iter(() => {
+		let idx = counter[0] % 2
+		let r = match DiffLinesWith(olds[idx], news[idx], opts) {
+			.Ok(v) => v
+			.Err(e) => panic ("bench fallback DiffLinesWith failed: " + e.ToString())
+		}
+		b.Keep(r.editDistance)
+		sink.Set(0, sink[0] + r.editDistance + r.ops.Len())
+		counter.Set(0, counter[0] + 1)
+	})
+	if sink[0] <= 0 {
+		panic "bench sink was not updated"
+	}
+	b.Keep(sink[0])
+}
+
+@Bench
+fun BenchUnifiedDiff1000Lines5PctChange(b: ^testing.Bench) {
+	let olds: List[String] = []
+	let news: List[String] = []
+	var k: I64 = 0
+	for k < 4 {
+		let pair = BenchBuildLinePair(1000, "u-", 20, k + 2)
+		olds.Push(pair.0)
+		news.Push(pair.1)
+		k += 1
+	}
+	let opts = Options.Default()
+	let sink: List[I64] = [0]
+	let counter: List[I64] = [0]
+	b.SetBytes(olds[0].Len())
+	b.Iter(() => {
+		let idx = counter[0] % 4
+		let patch = match UnifiedDiffWith(olds[idx], news[idx], "a/f.txt", "b/f.txt", opts) {
+			.Ok(v) => v
+			.Err(e) => panic ("bench UnifiedDiffWith failed: " + e.ToString())
+		}
+		b.Keep(patch)
+		sink.Set(0, sink[0] + patch.Len())
+		counter.Set(0, counter[0] + 1)
+	})
+	if sink[0] <= 0 {
+		panic "bench sink was not updated"
+	}
+	b.Keep(sink[0])
+}
+
+@Bench
+fun BenchApplyPatch1000Lines5PctChange(b: ^testing.Bench) {
+	let olds: List[String] = []
+	let news: List[String] = []
+	let patches: List[String] = []
+	var k: I64 = 0
+	for k < 4 {
+		let pair = BenchBuildLinePair(1000, "p-", 20, k + 3)
+		let patch = match UnifiedDiff(pair.0, pair.1, "a/f.txt", "b/f.txt") {
+			.Ok(v) => v
+			.Err(e) => panic ("bench setup UnifiedDiff failed: " + e.ToString())
+		}
+		olds.Push(pair.0)
+		news.Push(pair.1)
+		patches.Push(patch)
+		k += 1
+	}
+	let sink: List[I64] = [0]
+	let counter: List[I64] = [0]
+	b.SetBytes(patches[0].Len())
+	b.Iter(() => {
+		let idx = counter[0] % 4
+		let applied = match ApplyPatch(olds[idx], patches[idx]) {
+			.Ok(v) => v
+			.Err(e) => panic ("bench ApplyPatch failed: " + e.ToString())
+		}
+		b.Keep(applied)
+		if applied.Len() == news[idx].Len() {
+			sink.Set(0, sink[0] + applied.Len())
+		}
+		counter.Set(0, counter[0] + 1)
+	})
+	if sink[0] <= 0 {
+		panic "bench sink was not updated"
+	}
+	b.Keep(sink[0])
+}
+
+@Bench
+fun BenchWordDiffParagraph(b: ^testing.Bench) {
+	let olds: List[String] = []
+	let news: List[String] = []
+	var k: I64 = 0
+	for k < 4 {
+		let pair = BenchBuildWordPair(300, 20, k + 1)
+		olds.Push(pair.0)
+		news.Push(pair.1)
+		k += 1
+	}
+	let opts = Options.Default()
+	let sink: List[I64] = [0]
+	let counter: List[I64] = [0]
+	b.SetBytes(olds[0].Len())
+	b.Iter(() => {
+		let idx = counter[0] % 4
+		let r = match DiffWordsWith(olds[idx], news[idx], opts) {
+			.Ok(v) => v
+			.Err(e) => panic ("bench DiffWordsWith failed: " + e.ToString())
+		}
+		b.Keep(r.editDistance)
+		sink.Set(0, sink[0] + r.editDistance + r.ops.Len())
+		counter.Set(0, counter[0] + 1)
+	})
+	if sink[0] <= 0 {
+		panic "bench sink was not updated"
+	}
+	b.Keep(sink[0])
+}
+
+@Bench
+fun BenchCharDiff400Chars(b: ^testing.Bench) {
+	let olds: List[String] = []
+	let news: List[String] = []
+	var k: I64 = 0
+	for k < 4 {
+		let pair = BenchBuildCharPair(400, 20, k + 1)
+		olds.Push(pair.0)
+		news.Push(pair.1)
+		k += 1
+	}
+	let opts = Options.Default()
+	let sink: List[I64] = [0]
+	let counter: List[I64] = [0]
+	b.SetBytes(olds[0].Len())
+	b.Iter(() => {
+		let idx = counter[0] % 4
+		let r = match DiffCharsWith(olds[idx], news[idx], opts) {
+			.Ok(v) => v
+			.Err(e) => panic ("bench DiffCharsWith failed: " + e.ToString())
+		}
+		b.Keep(r.editDistance)
+		sink.Set(0, sink[0] + r.editDistance + r.ops.Len())
+		counter.Set(0, counter[0] + 1)
+	})
+	if sink[0] <= 0 {
+		panic "bench sink was not updated"
+	}
+	b.Keep(sink[0])
+}

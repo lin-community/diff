@@ -1,0 +1,10 @@
+[package]
+name = "diff"
+version = "0.1.0"
+lin = ">=0.20.0"
+entry = "src"
+description = "Pure-Lin Myers O(ND) linear-space diff with unified patch parse/apply and line/word/char comparison."
+description_zh = "纯 Lin 线性空间 Myers O(ND) 差异库，支持 Unified Diff 解析与应用、路径安全校验及行/词/字符级对比。"
+license = "Apache-2.0"
+
+[dependencies]

@@ -1,0 +1,151 @@
+//! Line splitting/joining, byte-span line scanning, and line-level diff entry points.
+//!
+//! CRLF policy: logical lines are split on `\n`, and one trailing `\r` before `\n` (or at
+//! end of input) is stripped as part of the line terminator. Diff/patch output is LF-normalized.
+//! A final line without a terminator is tracked with `hasNewline = false` so unified diffs can
+//! emit the standard `\ No newline at end of file` marker and preserve exact round-trips.
+
+/// Scans `bs` into line content spans (excluding terminators) with `hasNewline` flags.
+fun SplitLineSpans(bs: Slice[U8]) -> List[Span] {
+	let out = List[Span].New()
+	let n = bs.Len()
+	if n == 0 { return out }
+	var start: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		if bs[i] == b'\n' {
+			var end = i
+			if end > start && bs[end - 1] == b'\r' {
+				end -= 1
+			}
+			out.Push(MakeSpan(bs, start, end, true))
+			start = i + 1
+		}
+		i += 1
+	}
+	if start < n {
+		var end = n
+		if end > start && bs[end - 1] == b'\r' {
+			end -= 1
+		}
+		out.Push(MakeSpan(bs, start, end, false))
+	}
+	out
+}
+
+/// Splits `text` into logical `TextLine` records.
+///
+/// - Empty input yields an empty list (zero lines).
+/// - A terminating newline does not create an extra empty line (`"a\n"` -> one line).
+/// - `"\n"` yields one empty line with `hasNewline = true`.
+/// - `"a"` yields one line with `hasNewline = false`.
+/// - CRLF (`\r\n`) and lone trailing `\r` terminators are normalized away from line text.
+pub fun SplitLines(text: String) -> List[TextLine] {
+	let out = List[TextLine].New()
+	let n = text.Len()
+	if n == 0 { return out }
+	let bs = text.Bytes()
+	let spans = SplitLineSpans(bs)
+	var i: I64 = 0
+	for i < spans.Len() {
+		let sp = spans[i]
+		out.Push(TextLine{ text: SpanText(bs, sp); hasNewline: sp.hasNewline })
+		i += 1
+	}
+	out
+}
+
+/// Joins logical `TextLine` records back into LF-normalized text, honoring each line's `hasNewline`.
+pub fun JoinLines(lines: List[TextLine]) -> String {
+	let sb = StringBuilder.New()
+	let count = lines.Len()
+	var i: I64 = 0
+	for i < count {
+		let line = lines[i]
+		sb.Append(line.text)
+		if line.hasNewline {
+			sb.AppendByte(b'\n')
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+fun ValidateOptions(opts: Options) -> Unit ! DiffError {
+	if opts.maxLines <= 0 {
+		return .Err(DiffError.InvalidInput("maxLines must be positive"))
+	}
+	if opts.maxTokens <= 0 {
+		return .Err(DiffError.InvalidInput("maxTokens must be positive"))
+	}
+	if opts.maxEditDistance < 0 {
+		return .Err(DiffError.InvalidInput("maxEditDistance must not be negative"))
+	}
+	if opts.context < 0 {
+		return .Err(DiffError.InvalidInput("context must not be negative"))
+	}
+	if opts.maxPatchLines <= 0 {
+		return .Err(DiffError.InvalidInput("maxPatchLines must be positive"))
+	}
+	.Ok(.())
+}
+
+/// Fixes up the one case content-only span equality cannot see: last lines with identical
+/// content but different EOF-newline flags must be reported as Delete + Insert instead of Equal.
+fun ApplyNewlineFixup(result: DiffResult, oldBytes: Slice[U8], oldSpans: List[Span], newBytes: Slice[U8], newSpans: List[Span]) -> DiffResult {
+	let oldLen = oldSpans.Len()
+	let newLen = newSpans.Len()
+	if oldLen == 0 || newLen == 0 { return result }
+	let oldLast = oldSpans[oldLen - 1]
+	let newLast = newSpans[newLen - 1]
+	if oldLast.hasNewline == newLast.hasNewline || !SpanBytesEq(oldBytes, oldLast, newBytes, newLast) {
+		return result
+	}
+	let ops = List[EditOp].WithCapacity(result.ops.Len() + 1)
+	var found = false
+	var i: I64 = 0
+	let n = result.ops.Len()
+	for i < n {
+		let op = result.ops[i]
+		if op.kind == .Equal && op.oldIndex == oldLen - 1 && op.newIndex == newLen - 1 {
+			ops.Push(EditOp{ kind: .Delete; oldIndex: oldLen - 1; newIndex: -1 })
+			ops.Push(EditOp{ kind: .Insert; oldIndex: -1; newIndex: newLen - 1 })
+			found = true
+		} else {
+			ops.Push(op)
+		}
+		i += 1
+	}
+	if !found { return result }
+	DiffResult{
+		ops: ops
+		usedFallback: result.usedFallback
+		editDistance: result.editDistance + 2
+	}
+}
+
+/// Diffs already-scanned line spans, enforcing the Myers edit-distance cap and EOF-newline fixup.
+fun DiffLineSpans(oldBytes: Slice[U8], oldSpans: List[Span], newBytes: Slice[U8], newSpans: List[Span], opts: Options) -> DiffResult {
+	let raw = DiffSpans(oldBytes, oldSpans, newBytes, newSpans, opts.maxEditDistance)
+	ApplyNewlineFixup(raw, oldBytes, oldSpans, newBytes, newSpans)
+}
+
+/// Diffs two texts line-by-line using default `Options` (`maxLines = 100000`, `maxEditDistance = 128`).
+pub fun DiffLines(oldText: String, newText: String) -> DiffResult ! DiffError {
+	DiffLinesWith(oldText, newText, Options.Default())
+}
+
+/// Diffs two texts line-by-line with custom `Options`.
+///
+/// Returns `.Err(.LimitExceeded)` when either side exceeds `opts.maxLines`.
+pub fun DiffLinesWith(oldText: String, newText: String, opts: Options) -> DiffResult ! DiffError {
+	try ValidateOptions(opts)
+	let oldBytes = oldText.Bytes()
+	let newBytes = newText.Bytes()
+	let oldSpans = SplitLineSpans(oldBytes)
+	let newSpans = SplitLineSpans(newBytes)
+	if oldSpans.Len() > opts.maxLines || newSpans.Len() > opts.maxLines {
+		return .Err(DiffError.LimitExceeded("line count exceeds maxLines"))
+	}
+	.Ok(DiffLineSpans(oldBytes, oldSpans, newBytes, newSpans, opts))
+}

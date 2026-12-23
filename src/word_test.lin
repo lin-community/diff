@@ -1,0 +1,301 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+struct TestRng {
+	state: U64
+}
+
+def TestRng {
+	fun New(seed: U64) -> TestRng {
+		TestRng{ state: seed }
+	}
+
+	fun Next(var self) -> U64 {
+		var x = self.state
+		if x == 0 as U64 {
+			x = 0x9E3779B97F4A7C15 as U64
+		}
+		x = x ^ x << 13 as U64
+		x = x ^ x >> 7 as U64
+		x = x ^ x << 17 as U64
+		self.state = x
+		x
+	}
+}
+
+fun PrependDiffPrefixCheck(s: String) -> Bool {
+	if s.Len() < 6 { return false }
+	s.ByteAt(0) == b'd' && s.ByteAt(1) == b'i' && s.ByteAt(2) == b'f' && s.ByteAt(3) == b'f' && s.ByteAt(4) == b':' && s.ByteAt(5) == b' '
+}
+
+/// Naive O(N*M) Levenshtein distance with insert/delete cost 1 and replace cost 2.
+fun NaiveDistance(a: Slice[String], b: Slice[String]) -> I64 {
+	let n = a.Len()
+	let m = b.Len()
+	let prevInit = List[I64].WithCapacity(m + 1)
+	var j: I64 = 0
+	for j <= m {
+		prevInit.Push(j)
+		j += 1
+	}
+	var prev = prevInit
+	var i: I64 = 1
+	for i <= n {
+		let cur = List[I64].WithCapacity(m + 1)
+		cur.Push(i)
+		var jj: I64 = 1
+		for jj <= m {
+			let cost: I64 = if a[i - 1] == b[jj - 1] { 0 } else { 2 }
+			let del = prev[jj] + 1
+			let ins = cur[jj - 1] + 1
+			let sub = prev[jj - 1] + cost
+			var best = del
+			if ins < best {
+				best = ins
+			}
+			if sub < best {
+				best = sub
+			}
+			cur.Push(best)
+			jj += 1
+		}
+		prev = cur
+		i += 1
+	}
+	prev[m]
+}
+
+/// Verifies ops form a valid ordered edit script transforming old tokens into new tokens.
+fun VerifyOps(oldToks: List[String], newToks: List[String], ops: List[EditOp]) -> Bool {
+	var oi: I64 = 0
+	var ni: I64 = 0
+	var ok = true
+	var k: I64 = 0
+	for k < ops.Len() {
+		let op = ops[k]
+		match op.kind {
+			.Equal => {
+				if op.oldIndex != oi || op.newIndex != ni {
+					ok = false
+				}
+				if oi >= oldToks.Len() || ni >= newToks.Len() || oldToks[oi] != newToks[ni] {
+					ok = false
+				}
+				oi += 1
+				ni += 1
+			}
+			.Delete => {
+				if op.oldIndex != oi || op.newIndex != -1 {
+					ok = false
+				}
+				if oi >= oldToks.Len() {
+					ok = false
+				}
+				oi += 1
+			}
+			.Insert => {
+				if op.newIndex != ni || op.oldIndex != -1 {
+					ok = false
+				}
+				if ni >= newToks.Len() {
+					ok = false
+				}
+				ni += 1
+			}
+		}
+		k += 1
+	}
+	ok && oi == oldToks.Len() && ni == newToks.Len()
+}
+
+fun RandomTokenList(var rng: TestRng, len: I64) -> List[String] {
+	let alphabet: Slice[String] = ["a", "b", "c", "d"]
+	let out = List[String].WithCapacity(len)
+	var i: I64 = 0
+	let n = alphabet.Len()
+	for i < len {
+		let idx = (rng.Next() % n as U64) as I64
+		out.Push(alphabet[idx])
+		i += 1
+	}
+	out
+}
+
+fun RandomWordText(var rng: TestRng, tokenCount: I64) -> String {
+	let vocab: Slice[String] = ["alpha", "beta", "gamma", "delta", "中", "文", "!", ",", " ", "  ", "\n"]
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	let n = vocab.Len()
+	for i < tokenCount {
+		let idx = (rng.Next() % n as U64) as I64
+		sb.Append(vocab[idx])
+		i += 1
+	}
+	sb.Build()
+}
+
+fun RandomCharText(var rng: TestRng, charCount: I64) -> String {
+	let vocab: Slice[String] = ["a", "b", "c", "X", " ", "中", "文", "é", "😀"]
+	let sb = StringBuilder.New()
+	var i: I64 = 0
+	let n = vocab.Len()
+	for i < charCount {
+		let idx = (rng.Next() % n as U64) as I64
+		sb.Append(vocab[idx])
+		i += 1
+	}
+	sb.Build()
+}
+
+@Test
+fun TestTokenizeWordsAndChars(t: ^testing.Test) {
+	let words = TokenizeWords("hello, world!\tfoo_bar")
+	t.Equal(words.Len(), 7 as I64)
+	t.Equal(words[0], "hello")
+	t.Equal(words[1], ",")
+	t.Equal(words[2], " ")
+	t.Equal(words[3], "world")
+	t.Equal(words[4], "!")
+	t.Equal(words[5], "\t")
+	t.Equal(words[6], "foo_bar")
+	let ws = StringBuilder.New()
+	var i: I64 = 0
+	for i < words.Len() {
+		ws.Append(words[i])
+		i += 1
+	}
+	t.Equal(ws.Build(), "hello, world!\tfoo_bar")
+
+	let chars = TokenizeChars("a中😀é")
+	t.Equal(chars.Len(), 4 as I64)
+	t.Equal(chars[0], "a")
+	t.Equal(chars[1], "中")
+	t.Equal(chars[2], "😀")
+	t.Equal(chars[3], "é")
+	let cs = StringBuilder.New()
+	i = 0
+	for i < chars.Len() {
+		cs.Append(chars[i])
+		i += 1
+	}
+	t.Equal(cs.Build(), "a中😀é")
+}
+
+@Test
+fun TestWordAndCharDiffExamples(t: ^testing.Test) {
+	match DiffWords("the quick brown fox", "the quick red fox") {
+		.Ok(r) => {
+			t.Equal(r.editDistance, 2 as I64)
+			let oldT = TokenizeWords("the quick brown fox")
+			let newT = TokenizeWords("the quick red fox")
+			t.Assert(VerifyOps(oldT, newT, r.ops), "word diff ops must reconstruct the new tokens")
+		}
+		.Err(e) => t.Fail("DiffWords failed: " + e.ToString())
+	}
+	match DiffChars("abc", "axc") {
+		.Ok(r) => {
+			t.Equal(r.editDistance, 2 as I64)
+			let oldC = TokenizeChars("abc")
+			let newC = TokenizeChars("axc")
+			t.Assert(VerifyOps(oldC, newC, r.ops), "char diff ops must reconstruct the new chars")
+		}
+		.Err(e) => t.Fail("DiffChars failed: " + e.ToString())
+	}
+	match DiffChars("你好世界", "你好那里") {
+		.Ok(r) => {
+			t.Equal(r.editDistance, 4 as I64)
+			let oldC = TokenizeChars("你好世界")
+			let newC = TokenizeChars("你好那里")
+			t.Assert(VerifyOps(oldC, newC, r.ops), "unicode char diff ops must reconstruct the new chars")
+		}
+		.Err(e) => t.Fail("DiffChars unicode failed: " + e.ToString())
+	}
+}
+
+@Test
+fun TestTokenDiffDifferentialAgainstNaiveDp(t: ^testing.Test) {
+	let rng = box TestRng.New(0xD1FF2026 as U64)
+	var caseIdx: I64 = 0
+	var allOk = true
+	for caseIdx < 300 {
+		let n = (rng.Next() % 12 as U64) as I64
+		let m = (rng.Next() % 12 as U64) as I64
+		let aList = RandomTokenList(var *rng, n)
+		let bList = RandomTokenList(var *rng, m)
+		let a = aList.AsSlice()
+		let b = bList.AsSlice()
+		let expected = NaiveDistance(a, b)
+		let result = DiffKeys(a, b, 1024)
+		let valid = VerifyOps(aList, bList, result.ops)
+		if !valid || result.editDistance != expected || result.usedFallback {
+			allOk = false
+			t.Error("mismatch n=" + n.ToString() + " m=" + m.ToString() + " expected=" + expected.ToString() + " got=" + result.editDistance.ToString() + " valid=" + valid.ToString() + " fallback=" + result.usedFallback.ToString())
+		}
+		caseIdx += 1
+	}
+	t.Assert(allOk, "300 random token diffs must match naive DP distance and reconstruct new tokens")
+
+	// Also verify fallback path produces valid ops with expected distance bound when cap is tiny.
+	let capListA = ["a", "b", "c"]
+	let capListB = ["x", "y", "z"]
+	let capped = DiffKeys(capListA.AsSlice(), capListB.AsSlice(), 1)
+	t.Assert(capped.usedFallback, "all-different inputs under tiny cap must use fallback")
+	t.Assert(VerifyOps(capListA, capListB, capped.ops), "fallback ops must still reconstruct new tokens")
+	t.Equal(capped.editDistance, 6 as I64)
+}
+
+@Test
+fun TestWordDiffRandomOracle(t: ^testing.Test) {
+	let rng = box TestRng.New(0xBEEF2026 as U64)
+	var caseIdx: I64 = 0
+	var allOk = true
+	for caseIdx < 120 {
+		let oldText = RandomWordText(var *rng, 18)
+		let newText = RandomWordText(var *rng, 18)
+		let oldToks = TokenizeWords(oldText)
+		let newToks = TokenizeWords(newText)
+		match DiffWords(oldText, newText) {
+			.Ok(r) => {
+				let expected = NaiveDistance(oldToks.AsSlice(), newToks.AsSlice())
+				if !VerifyOps(oldToks, newToks, r.ops) || r.editDistance != expected || r.usedFallback {
+					allOk = false
+				}
+			}
+			.Err(e) => {
+				t.Error("DiffWords error: " + e.ToString())
+				allOk = false
+			}
+		}
+		caseIdx += 1
+	}
+	t.Assert(allOk, "120 random word diffs must match naive DP oracle")
+}
+
+@Test
+fun TestCharDiffRandomOracle(t: ^testing.Test) {
+	let rng = box TestRng.New(0xCAFE2026 as U64)
+	var caseIdx: I64 = 0
+	var allOk = true
+	for caseIdx < 120 {
+		let oldText = RandomCharText(var *rng, 16)
+		let newText = RandomCharText(var *rng, 16)
+		let oldChars = TokenizeChars(oldText)
+		let newChars = TokenizeChars(newText)
+		match DiffChars(oldText, newText) {
+			.Ok(r) => {
+				let expected = NaiveDistance(oldChars.AsSlice(), newChars.AsSlice())
+				if !VerifyOps(oldChars, newChars, r.ops) || r.editDistance != expected || r.usedFallback {
+					allOk = false
+				}
+			}
+			.Err(e) => {
+				t.Error("DiffChars error: " + e.ToString())
+				allOk = false
+			}
+		}
+		caseIdx += 1
+	}
+	t.Assert(allOk, "120 random char diffs must match naive DP oracle")
+	t.Assert(PrependDiffPrefixCheck("diff: ok"))
+}
