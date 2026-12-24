@@ -1,0 +1,57 @@
+# Lin Programming Language — LLM Reference (lin 0.21.0)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `src`
+Structured error types shared by the diff, patch parser, and patch applicator.
+- `pub enum DiffErrorKind { MalformedPatch ContextMismatch PathTraversal LimitExceeded InvalidInput }` — Classification of diff and patch failures.
+- `pub fun DiffErrorKind.ToString(self) -> String` — Returns the canonical lowercase name of this error kind.
+- `pub struct DiffError { pub kind: DiffErrorKind pub message: String }` — Structured error carrying a machine-matchable `kind` and a human-readable `message`.
+- `pub fun DiffError.New(kind: DiffErrorKind, message: String) -> DiffError` — Creates a new error with `kind` and `message`.
+- `pub fun DiffError.MalformedPatch(message: String) -> DiffError` — Creates a `.MalformedPatch` error.
+- `pub fun DiffError.ContextMismatch(message: String) -> DiffError` — Creates a `.ContextMismatch` error.
+- `pub fun DiffError.PathTraversal(message: String) -> DiffError` — Creates a `.PathTraversal` error.
+- `pub fun DiffError.LimitExceeded(message: String) -> DiffError` — Creates a `.LimitExceeded` error.
+- `pub fun DiffError.InvalidInput(message: String) -> DiffError` — Creates an `.InvalidInput` error.
+- `pub fun DiffError.ToString(self) -> String` — Formats this error as `"diff: <kind>: <message>"` (or `"diff: <kind>"` when empty).
+- `pub fun SplitLines(text: String) -> List[TextLine]` — Splits `text` into logical `TextLine` records.
+- `pub fun JoinLines(lines: List[TextLine]) -> String` — Joins logical `TextLine` records back into LF-normalized text, honoring each line's `hasNewline`.
+- `pub fun DiffLines(oldText: String, newText: String) -> Result[DiffResult,DiffError]` — Diffs two texts line-by-line using default `Options` (`maxLines = 100000`, `maxEditDistance = 128`).
+- `pub fun DiffLinesWith(oldText: String, newText: String, opts: Options) -> Result[DiffResult,DiffError]` — Diffs two texts line-by-line with custom `Options`.
+- `pub fun DiffKeys(oldKeys: Slice[String], newKeys: Slice[String], maxEditDistance: I64) -> DiffResult` — Convenience diff over pre-tokenized string keys (used by token oracles and external callers).
+- `pub fun TokenizeWords(s: String) -> List[String]` — Tokenizes text into word-diff tokens: maximal runs of ASCII alnum/`_`/non-ASCII bytes,
+- `pub fun TokenizeChars(s: String) -> List[String]` — Tokenizes text into single Unicode scalar-value tokens (invalid byte sequences fall back
+- `pub fun DiffWords(oldText: String, newText: String) -> Result[DiffResult,DiffError]` — Diffs two texts at word/token level using default `Options`.
+- `pub fun DiffWordsWith(oldText: String, newText: String, opts: Options) -> Result[DiffResult,DiffError]` — Diffs two texts at word/token level with custom `Options` (enforces `maxTokens`).
+- `pub fun DiffChars(oldText: String, newText: String) -> Result[DiffResult,DiffError]` — Diffs two texts at Unicode character level using default `Options`.
+- `pub fun DiffCharsWith(oldText: String, newText: String, opts: Options) -> Result[DiffResult,DiffError]` — Diffs two texts at Unicode character level with custom `Options` (enforces `maxTokens`).
+- `pub enum DiffKind { Equal Delete Insert }` — Kinds of elementary diff operations emitted by Myers comparison.
+- `pub fun DiffKind.ToString(self) -> String` — Returns the canonical lowercase operation name.
+- `pub struct EditOp { pub kind: DiffKind pub oldIndex: I64 pub newIndex: I64 }` — A single edit-script operation with indexes into the old and new token/line sequences.
+- `pub struct DiffResult { pub ops: List[EditOp] pub usedFallback: Bool pub editDistance: I64 }` — Result of a line, word, or character diff, including whether the bounded fallback ran.
+- `pub struct TextLine { pub text: String pub hasNewline: Bool }` — One logical line: content without line terminator plus whether a newline terminated it.
+- `pub struct Options { pub maxLines: I64 pub maxTokens: I64 pub maxEditDistance: I64 pub context: I64 pub maxPatchLines: I64 }` — Tunable budgets and formatting options for diffing and patch application.
+- `pub fun Options.Default() -> Options` — Returns default options (`maxLines = 100000`, `maxTokens = 100000`, `maxEditDistance = 128`, `context = 3`).
+- `pub enum PatchLineKind { Context Remove Add }` — Kind of a line inside a parsed unified-diff hunk.
+- `pub struct PatchLine { pub kind: PatchLineKind pub text: String pub hasNewline: Bool }` — A line within a unified-diff hunk.
+- `pub struct Hunk { pub oldStart: I64 pub oldCount: I64 pub newStart: I64 pub newCount: I64 pub lines: List[PatchLine] }` — A parsed unified-diff hunk with declared old/new line ranges.
+- `pub struct Patch { pub oldPath: String pub newPath: String pub hunks: List[Hunk] }` — A line within a unified-diff hunk.
+- `pub fun ValidatePatchPath(path: String) -> Result[String,DiffError]` — Validates a unified-diff path against traversal (`..` segments), absolute paths
+- `pub fun ParseUnifiedDiff(patchText: String) -> Result[Patch,DiffError]` — Parses a single-file unified diff with default `Options`.
+- `pub fun ParseUnifiedDiffWith(patchText: String, opts: Options) -> Result[Patch,DiffError]` — Parses a single-file unified diff with custom `Options`, validating all paths.
+- `pub fun UnifiedDiff(oldText: String, newText: String, oldName: String, newName: String) -> Result[String,DiffError]` — Produces a unified diff with default `Options` and context = 3.
+- `pub fun UnifiedDiffWith(oldText: String, newText: String, oldName: String, newName: String, opts: Options) -> Result[String,DiffError]` — Produces a unified diff with custom `Options`; returns `""` when inputs are identical.
+- `pub fun ApplyPatch(original: String, patchText: String) -> Result[String,DiffError]` — Applies a unified diff to `original` with default `Options`.
+- `pub fun ApplyPatchWith(original: String, patchText: String, opts: Options) -> Result[String,DiffError]` — Applies a unified diff to `original` with custom `Options`.
+
