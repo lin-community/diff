@@ -57,7 +57,10 @@ fun TestTenThousandAllDifferentDegradation(t: ^testing.Test) {
 	t.Equal(result.editDistance, 20000 as I64)
 	// Non-race baseline is ~10ms (< 50ms KPI); --race instrumentation adds ~6x overhead,
 	// so the in-test hard guard allows race runs while still catching quadratic blow-ups.
-	t.Assert(elapsedUs < 150000, "10k all-different fallback must finish well below quadratic time, got " + elapsedUs.ToString() + "us")
+	t.Assert(
+		elapsedUs < 150000,
+		"10k all-different fallback must finish well below quadratic time, got " + elapsedUs.ToString() + "us",
+	)
 
 	// Fallback diff still produces a valid patch that reconstructs the new text exactly.
 	let patch = match UnifiedDiff(oldText, newText, "a/big.txt", "b/big.txt") {

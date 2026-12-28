@@ -5,14 +5,18 @@ fun IsWordSpaceByte(b: U8) -> Bool {
 }
 
 fun IsWordAtomByte(b: U8) -> Bool {
-	if b >= 0x80 as U8 { return true }
-	b >= b'0' && b <= b'9' || b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z' || b == b'_'
+	if b >= 0x80 as U8 {
+		return true
+	}
+	(b >= b'0' && b <= b'9') || (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || b == b'_'
 }
 
 fun SplitWordSpans(bs: Slice[U8]) -> List[Span] {
 	let out = List[Span].New()
 	let n = bs.Len()
-	if n == 0 { return out }
+	if n == 0 {
+		return out
+	}
 	var i: I64 = 0
 	for i < n {
 		let b = bs[i]
@@ -37,7 +41,9 @@ fun SplitWordSpans(bs: Slice[U8]) -> List[Span] {
 pub fun TokenizeWords(s: String) -> List[String] {
 	let out = List[String].New()
 	let n = s.Len()
-	if n == 0 { return out }
+	if n == 0 {
+		return out
+	}
 	let bs = s.Bytes()
 	let spans = SplitWordSpans(bs)
 	var i: I64 = 0
@@ -55,7 +61,9 @@ fun IsUtf8Cont(b: U8) -> Bool {
 fun SplitCharSpans(bs: Slice[U8]) -> List[Span] {
 	let out = List[Span].New()
 	let n = bs.Len()
-	if n == 0 { return out }
+	if n == 0 {
+		return out
+	}
 	var i: I64 = 0
 	for i < n {
 		let b0 = bs[i]
@@ -101,7 +109,9 @@ fun SplitCharSpans(bs: Slice[U8]) -> List[Span] {
 pub fun TokenizeChars(s: String) -> List[String] {
 	let out = List[String].New()
 	let n = s.Len()
-	if n == 0 { return out }
+	if n == 0 {
+		return out
+	}
 	let bs = s.Bytes()
 	let spans = SplitCharSpans(bs)
 	var i: I64 = 0

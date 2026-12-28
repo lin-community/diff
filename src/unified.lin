@@ -20,10 +20,14 @@ struct UEvent {
 fun StartsWith(s: String, prefix: String) -> Bool {
 	let n = s.Len()
 	let p = prefix.Len()
-	if n < p { return false }
+	if n < p {
+		return false
+	}
 	var i: I64 = 0
 	for i < p {
-		if s.ByteAt(i) != prefix.ByteAt(i) { return false }
+		if s.ByteAt(i) != prefix.ByteAt(i) {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -33,7 +37,9 @@ fun FindByteFrom(s: String, target: U8, start: I64) -> I64 {
 	let n = s.Len()
 	var i = start
 	for i < n {
-		if s.ByteAt(i) == target { return i }
+		if s.ByteAt(i) == target {
+			return i
+		}
 		i += 1
 	}
 	-1
@@ -41,13 +47,15 @@ fun FindByteFrom(s: String, target: U8, start: I64) -> I64 {
 
 fun SliceFromText(s: String, start: I64) -> String {
 	let n = s.Len()
-	if start >= n { return "" }
+	if start >= n {
+		return ""
+	}
 	let bs = s.Bytes()
 	String.FromBytes(bs[start..n])
 }
 
 fun IsAsciiAlphaByte(b: U8) -> Bool {
-	b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z'
+	(b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')
 }
 
 /// Validates a unified-diff path against traversal (`..` segments), absolute paths
@@ -55,7 +63,9 @@ fun IsAsciiAlphaByte(b: U8) -> Bool {
 pub fun ValidatePatchPath(path: String) -> String ! DiffError {
 	let p = path.Trim()
 	let n = p.Len()
-	if n == 0 { return .Err(DiffError.PathTraversal("empty patch path")) }
+	if n == 0 {
+		return .Err(DiffError.PathTraversal("empty patch path"))
+	}
 	let first = p.ByteAt(0)
 	if first == b'/' || first == b'\\' {
 		return .Err(DiffError.PathTraversal(path + ": absolute path rejected"))
@@ -87,7 +97,9 @@ fun ExtractHeaderPath(line: String) -> String {
 	let tab = FindByteFrom(line, b'\t', 4)
 	let end = if tab >= 0 { tab } else { line.Len() }
 	let bs = line.Bytes()
-	if end <= 4 { return "" }
+	if end <= 4 {
+		return ""
+	}
 	String.FromBytes(bs[4..end])
 }
 
@@ -112,7 +124,9 @@ fun ParseUIntSpan(s: String, start: I64, end: I64) -> I64 ! DiffError {
 }
 
 fun ParseRangeToken(s: String, start: I64, end: I64) -> struct(I64, I64) ! DiffError {
-	if start >= end { return .Err(DiffError.MalformedPatch("empty hunk range")) }
+	if start >= end {
+		return .Err(DiffError.MalformedPatch("empty hunk range"))
+	}
 	var comma: I64 = -1
 	var i = start
 	for i < end {
@@ -195,7 +209,9 @@ pub fun ParseUnifiedDiffWith(patchText: String, opts: Options) -> Patch ! DiffEr
 	for i < rawCount && raw[i].text.Trim().Len() == 0 {
 		i += 1
 	}
-	if i >= rawCount { return .Err(DiffError.MalformedPatch("empty patch")) }
+	if i >= rawCount {
+		return .Err(DiffError.MalformedPatch("empty patch"))
+	}
 	let oldHeader = raw[i].text
 	if !StartsWith(oldHeader, "--- ") {
 		return .Err(DiffError.MalformedPatch("missing '--- ' file header"))
@@ -231,7 +247,9 @@ pub fun ParseUnifiedDiffWith(patchText: String, opts: Options) -> Patch ! DiffEr
 		var newSeen: I64 = 0
 		var bodyCount: I64 = 0
 		for oldSeen < hh.oldCount || newSeen < hh.newCount {
-			if i >= rawCount { return .Err(DiffError.MalformedPatch("truncated hunk")) }
+			if i >= rawCount {
+				return .Err(DiffError.MalformedPatch("truncated hunk"))
+			}
 			let bodyLine = raw[i].text
 			i += 1
 			bodyCount += 1
@@ -352,11 +370,22 @@ fun BuildEvents(ops: List[EditOp], oldSpans: List[Span], newSpans: List[Span]) -
 }
 
 fun FormatRange(start: I64, count: I64) -> String {
-	if count == 1 { return start.ToString() }
+	if count == 1 {
+		return start.ToString()
+	}
 	start.ToString() + "," + count.ToString()
 }
 
-fun BuildUnifiedDiff(ops: List[EditOp], oldBytes: Slice[U8], oldSpans: List[Span], newBytes: Slice[U8], newSpans: List[Span], oldName: String, newName: String, opts: Options) -> String {
+fun BuildUnifiedDiff(
+	ops: List[EditOp],
+	oldBytes: Slice[U8],
+	oldSpans: List[Span],
+	newBytes: Slice[U8],
+	newSpans: List[Span],
+	oldName: String,
+	newName: String,
+	opts: Options,
+) -> String {
 	let events = BuildEvents(ops, oldSpans, newSpans)
 	let eventCount = events.Len()
 	let changes = List[I64].New()
@@ -377,7 +406,11 @@ fun BuildUnifiedDiff(ops: List[EditOp], oldBytes: Slice[U8], oldSpans: List[Span
 	var newPos: I64 = 0
 	for ci < changes.Len() {
 		let firstChange = changes[ci]
-		let start = if firstChange > ctx { firstChange - ctx } else { 0 }
+		let start = if firstChange > ctx {
+			firstChange - ctx
+		} else {
+			0
+		}
 		var lastCi = ci
 		for lastCi + 1 < changes.Len() {
 			let gap = changes[lastCi + 1] - changes[lastCi] - 1
@@ -426,7 +459,11 @@ fun BuildUnifiedDiff(ops: List[EditOp], oldBytes: Slice[U8], oldSpans: List[Span
 				.Delete => sb.AppendByte(b'-')
 				.Insert => sb.AppendByte(b'+')
 			}
-			let part = if ev.fromOld { oldBytes[ev.start..ev.end] } else { newBytes[ev.start..ev.end] }
+			let part = if ev.fromOld {
+				oldBytes[ev.start..ev.end]
+			} else {
+				newBytes[ev.start..ev.end]
+			}
 			sb.AppendSlice(part)
 			sb.AppendByte(b'\n')
 			if !ev.hasNewline {
@@ -448,7 +485,13 @@ pub fun UnifiedDiff(oldText: String, newText: String, oldName: String, newName: 
 }
 
 /// Produces a unified diff with custom `Options`; returns `""` when inputs are identical.
-pub fun UnifiedDiffWith(oldText: String, newText: String, oldName: String, newName: String, opts: Options) -> String ! DiffError {
+pub fun UnifiedDiffWith(
+	oldText: String,
+	newText: String,
+	oldName: String,
+	newName: String,
+	opts: Options,
+) -> String ! DiffError {
 	try ValidateOptions(opts)
 	let safeOld = try ValidatePatchPath(oldName)
 	let safeNew = try ValidatePatchPath(newName)
@@ -460,7 +503,9 @@ pub fun UnifiedDiffWith(oldText: String, newText: String, oldName: String, newNa
 		return .Err(DiffError.LimitExceeded("line count exceeds maxLines"))
 	}
 	let result = DiffLineSpans(oldBytes, oldSpans, newBytes, newSpans, opts)
-	if result.editDistance == 0 { return .Ok("") }
+	if result.editDistance == 0 {
+		return .Ok("")
+	}
 	.Ok(BuildUnifiedDiff(result.ops, oldBytes, oldSpans, newBytes, newSpans, safeOld, safeNew, opts))
 }
 
@@ -475,7 +520,9 @@ pub fun ApplyPatch(original: String, patchText: String) -> String ! DiffError {
 /// Applies a unified diff to `original` with custom `Options`.
 pub fun ApplyPatchWith(original: String, patchText: String, opts: Options) -> String ! DiffError {
 	try ValidateOptions(opts)
-	if patchText.Trim().Len() == 0 { return .Ok(original) }
+	if patchText.Trim().Len() == 0 {
+		return .Ok(original)
+	}
 	let patch = try ParseUnifiedDiffWith(patchText, opts)
 	let origLines = SplitLines(original)
 	if origLines.Len() > opts.maxLines {
@@ -487,7 +534,11 @@ pub fun ApplyPatchWith(original: String, patchText: String, opts: Options) -> St
 	let hunkCount = patch.hunks.Len()
 	for hi < hunkCount {
 		let hunk = patch.hunks[hi]
-		let expected = if hunk.oldCount == 0 { hunk.oldStart } else { hunk.oldStart - 1 }
+		let expected = if hunk.oldCount == 0 {
+			hunk.oldStart
+		} else {
+			hunk.oldStart - 1
+		}
 		if expected < cursor || expected > origLines.Len() {
 			return .Err(DiffError.ContextMismatch("hunk starts outside target bounds"))
 		}

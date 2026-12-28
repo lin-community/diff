@@ -9,7 +9,9 @@
 fun SplitLineSpans(bs: Slice[U8]) -> List[Span] {
 	let out = List[Span].New()
 	let n = bs.Len()
-	if n == 0 { return out }
+	if n == 0 {
+		return out
+	}
 	var start: I64 = 0
 	var i: I64 = 0
 	for i < n {
@@ -43,7 +45,9 @@ fun SplitLineSpans(bs: Slice[U8]) -> List[Span] {
 pub fun SplitLines(text: String) -> List[TextLine] {
 	let out = List[TextLine].New()
 	let n = text.Len()
-	if n == 0 { return out }
+	if n == 0 {
+		return out
+	}
 	let bs = text.Bytes()
 	let spans = SplitLineSpans(bs)
 	var i: I64 = 0
@@ -92,10 +96,18 @@ fun ValidateOptions(opts: Options) -> Unit ! DiffError {
 
 /// Fixes up the one case content-only span equality cannot see: last lines with identical
 /// content but different EOF-newline flags must be reported as Delete + Insert instead of Equal.
-fun ApplyNewlineFixup(result: DiffResult, oldBytes: Slice[U8], oldSpans: List[Span], newBytes: Slice[U8], newSpans: List[Span]) -> DiffResult {
+fun ApplyNewlineFixup(
+	result: DiffResult,
+	oldBytes: Slice[U8],
+	oldSpans: List[Span],
+	newBytes: Slice[U8],
+	newSpans: List[Span],
+) -> DiffResult {
 	let oldLen = oldSpans.Len()
 	let newLen = newSpans.Len()
-	if oldLen == 0 || newLen == 0 { return result }
+	if oldLen == 0 || newLen == 0 {
+		return result
+	}
 	let oldLast = oldSpans[oldLen - 1]
 	let newLast = newSpans[newLen - 1]
 	if oldLast.hasNewline == newLast.hasNewline || !SpanBytesEq(oldBytes, oldLast, newBytes, newLast) {
@@ -116,7 +128,9 @@ fun ApplyNewlineFixup(result: DiffResult, oldBytes: Slice[U8], oldSpans: List[Sp
 		}
 		i += 1
 	}
-	if !found { return result }
+	if !found {
+		return result
+	}
 	DiffResult{
 		ops: ops
 		usedFallback: result.usedFallback
@@ -125,7 +139,13 @@ fun ApplyNewlineFixup(result: DiffResult, oldBytes: Slice[U8], oldSpans: List[Sp
 }
 
 /// Diffs already-scanned line spans, enforcing the Myers edit-distance cap and EOF-newline fixup.
-fun DiffLineSpans(oldBytes: Slice[U8], oldSpans: List[Span], newBytes: Slice[U8], newSpans: List[Span], opts: Options) -> DiffResult {
+fun DiffLineSpans(
+	oldBytes: Slice[U8],
+	oldSpans: List[Span],
+	newBytes: Slice[U8],
+	newSpans: List[Span],
+	opts: Options,
+) -> DiffResult {
 	let raw = DiffSpans(oldBytes, oldSpans, newBytes, newSpans, opts.maxEditDistance)
 	ApplyNewlineFixup(raw, oldBytes, oldSpans, newBytes, newSpans)
 }

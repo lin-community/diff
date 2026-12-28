@@ -16,17 +16,20 @@ def TestRng {
 		if x == 0 as U64 {
 			x = 0x9E3779B97F4A7C15 as U64
 		}
-		x = x ^ x << 13 as U64
-		x = x ^ x >> 7 as U64
-		x = x ^ x << 17 as U64
+		x = x ^ (x << (13 as U64))
+		x = x ^ (x >> (7 as U64))
+		x = x ^ (x << (17 as U64))
 		self.state = x
 		x
 	}
 }
 
 fun PrependDiffPrefixCheck(s: String) -> Bool {
-	if s.Len() < 6 { return false }
-	s.ByteAt(0) == b'd' && s.ByteAt(1) == b'i' && s.ByteAt(2) == b'f' && s.ByteAt(3) == b'f' && s.ByteAt(4) == b':' && s.ByteAt(5) == b' '
+	if s.Len() < 6 {
+		return false
+	}
+	s.ByteAt(0) == b'd' && s.ByteAt(1) == b'i' && s.ByteAt(2) == b'f' && s.ByteAt(3) == b'f' &&
+		s.ByteAt(4) == b':' && s.ByteAt(5) == b' '
 }
 
 /// Naive O(N*M) Levenshtein distance with insert/delete cost 1 and replace cost 2.
@@ -123,7 +126,9 @@ fun RandomTokenList(var rng: TestRng, len: I64) -> List[String] {
 }
 
 fun RandomWordText(var rng: TestRng, tokenCount: I64) -> String {
-	let vocab: Slice[String] = ["alpha", "beta", "gamma", "delta", "中", "文", "!", ",", " ", "  ", "\n"]
+	let vocab: Slice[String] = [
+		"alpha", "beta", "gamma", "delta", "中", "文", "!", ",", " ", "  ", "\n",
+	]
 	let sb = StringBuilder.New()
 	var i: I64 = 0
 	let n = vocab.Len()
@@ -230,7 +235,9 @@ fun TestTokenDiffDifferentialAgainstNaiveDp(t: ^testing.Test) {
 		let valid = VerifyOps(aList, bList, result.ops)
 		if !valid || result.editDistance != expected || result.usedFallback {
 			allOk = false
-			t.Error("mismatch n=" + n.ToString() + " m=" + m.ToString() + " expected=" + expected.ToString() + " got=" + result.editDistance.ToString() + " valid=" + valid.ToString() + " fallback=" + result.usedFallback.ToString())
+			t.Error("mismatch n=" + n.ToString() + " m=" + m.ToString() + " expected=" +
+				expected.ToString() + " got=" + result.editDistance.ToString() + " valid=" +
+				valid.ToString() + " fallback=" + result.usedFallback.ToString())
 		}
 		caseIdx += 1
 	}

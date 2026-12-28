@@ -94,7 +94,19 @@ fun PushReplaceBlock(out: List[EditOp], aStart: I64, aEnd: I64, bStart: I64, bEn
 
 /// Finds a middle-snake split point for `aSpans[aLo..aHi]` vs `bSpans[bLo..bHi]`.
 @NoGC
-fun FindMiddleSplit(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: List[Span], aLo: I64, aHi: I64, bLo: I64, bHi: I64, deltaLimit: I64, maxEditDistance: I64, ws: Workspace) -> SplitResult {
+fun FindMiddleSplit(
+	ab: Slice[U8],
+	aSpans: List[Span],
+	bb: Slice[U8],
+	bSpans: List[Span],
+	aLo: I64,
+	aHi: I64,
+	bLo: I64,
+	bHi: I64,
+	deltaLimit: I64,
+	maxEditDistance: I64,
+	ws: Workspace,
+) -> SplitResult {
 	let n = aHi - aLo
 	let m = bHi - bLo
 	let delta = n - m
@@ -102,8 +114,14 @@ fun FindMiddleSplit(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: Li
 		return SplitResult{ found: false; x: 0; y: 0 }
 	}
 	let maxMid = (n + m + 1) / 2
-	let cap = if maxEditDistance < maxMid { maxEditDistance } else { maxMid }
-	if cap < 0 { return SplitResult{ found: false; x: 0; y: 0 } }
+	let cap = if maxEditDistance < maxMid {
+		maxEditDistance
+	} else {
+		maxMid
+	}
+	if cap < 0 {
+		return SplitResult{ found: false; x: 0; y: 0 }
+	}
 	ResetWorkspace(ws)
 	let g = ws.gen[0]
 	let offset = ws.offset
@@ -125,7 +143,7 @@ fun FindMiddleSplit(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: Li
 			var x1: I64 = 0
 			let lm = if s1[k1o - 1] == g { v1[k1o - 1] } else { -1 }
 			let rp = if s1[k1o + 1] == g { v1[k1o + 1] } else { -1 }
-			if k1 == -d || k1 != d && lm < rp {
+			if k1 == -d || (k1 != d && lm < rp) {
 				x1 = rp
 			} else {
 				x1 = lm + 1
@@ -147,7 +165,9 @@ fun FindMiddleSplit(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: Li
 					let k2o = offset + k2
 					if s2[k2o] == g {
 						let x2 = n - v2[k2o]
-						if x1 >= x2 { return SplitResult{ found: true; x: x1; y: y1 } }
+						if x1 >= x2 {
+							return SplitResult{ found: true; x: x1; y: y1 }
+						}
 					}
 				}
 			}
@@ -160,7 +180,7 @@ fun FindMiddleSplit(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: Li
 			var x2: I64 = 0
 			let lm2 = if s2[k2o - 1] == g { v2[k2o - 1] } else { -1 }
 			let rp2 = if s2[k2o + 1] == g { v2[k2o + 1] } else { -1 }
-			if k2 == -d || k2 != d && lm2 < rp2 {
+			if k2 == -d || (k2 != d && lm2 < rp2) {
 				x2 = rp2
 			} else {
 				x2 = lm2 + 1
@@ -184,7 +204,9 @@ fun FindMiddleSplit(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: Li
 						let x1 = v1[k1o]
 						let y1 = x1 - kk1
 						let x2f = n - x2
-						if x1 >= x2f { return SplitResult{ found: true; x: x1; y: y1 } }
+						if x1 >= x2f {
+							return SplitResult{ found: true; x: x1; y: y1 }
+						}
 					}
 				}
 			}
@@ -197,11 +219,25 @@ fun FindMiddleSplit(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: Li
 
 /// Recursively diffs span ranges, appending operations to `out`.
 /// Returns `true` when any subrange used the bounded block-replace fallback.
-fun DiffRange(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: List[Span], aLoIn: I64, aHiIn: I64, bLoIn: I64, bHiIn: I64, deltaLimit: I64, maxEditDistance: I64, depth: I64, ws: Workspace, out: List[EditOp]) -> Bool {
+fun DiffRange(
+	ab: Slice[U8],
+	aSpans: List[Span],
+	bb: Slice[U8],
+	bSpans: List[Span],
+	aLoIn: I64,
+	aHiIn: I64,
+	bLoIn: I64,
+	bHiIn: I64,
+	deltaLimit: I64,
+	maxEditDistance: I64,
+	depth: I64,
+	ws: Workspace,
+	out: List[EditOp],
+) -> Bool {
 	var aLo = aLoIn
-	var aHi = aHiIn
+	let aHi = aHiIn
 	var bLo = bLoIn
-	var bHi = bHiIn
+	let bHi = bHiIn
 	// Trim common prefix (emits equal ops immediately).
 	for aLo < aHi && bLo < bHi && SpanEq(ab, aSpans[aLo], bb, bSpans[bLo]) {
 		out.Push(EditOp{ kind: .Equal; oldIndex: aLo; newIndex: bLo })
@@ -242,19 +278,53 @@ fun DiffRange(ab: Slice[U8], aSpans: List[Span], bb: Slice[U8], bSpans: List[Spa
 	let sx = split.x
 	let sy = split.y
 	// Degenerate split guards: never recurse on an unchanged range.
-	if sx <= 0 && sy <= 0 || sx >= n && sy >= m {
+	if (sx <= 0 && sy <= 0) || (sx >= n && sy >= m) {
 		PushReplaceBlock(out, aLo, sa, bLo, sb)
 		PushEqualRun(out, sa, sb, suffix)
 		return true
 	}
-	let usedLeft = DiffRange(ab, aSpans, bb, bSpans, aLo, aLo + sx, bLo, bLo + sy, deltaLimit, maxEditDistance, depth + 1, ws, out)
-	let usedRight = DiffRange(ab, aSpans, bb, bSpans, aLo + sx, sa, bLo + sy, sb, deltaLimit, maxEditDistance, depth + 1, ws, out)
+	let usedLeft = DiffRange(
+		ab,
+		aSpans,
+		bb,
+		bSpans,
+		aLo,
+		aLo + sx,
+		bLo,
+		bLo + sy,
+		deltaLimit,
+		maxEditDistance,
+		depth + 1,
+		ws,
+		out,
+	)
+	let usedRight = DiffRange(
+		ab,
+		aSpans,
+		bb,
+		bSpans,
+		aLo + sx,
+		sa,
+		bLo + sy,
+		sb,
+		deltaLimit,
+		maxEditDistance,
+		depth + 1,
+		ws,
+		out,
+	)
 	PushEqualRun(out, sa, sb, suffix)
 	usedLeft || usedRight
 }
 
 /// Runs the bounded linear-space Myers diff over byte spans referencing `oldBytes`/`newBytes`.
-fun DiffSpans(oldBytes: Slice[U8], oldSpans: List[Span], newBytes: Slice[U8], newSpans: List[Span], maxEditDistance: I64) -> DiffResult {
+fun DiffSpans(
+	oldBytes: Slice[U8],
+	oldSpans: List[Span],
+	newBytes: Slice[U8],
+	newSpans: List[Span],
+	maxEditDistance: I64,
+) -> DiffResult {
 	let aLen = oldSpans.Len()
 	let bLen = newSpans.Len()
 	let half = (aLen + bLen + 1) / 2
@@ -267,7 +337,21 @@ fun DiffSpans(oldBytes: Slice[U8], oldSpans: List[Span], newBytes: Slice[U8], ne
 	}
 	let ws = MakeWorkspace(searchCap)
 	let out = List[EditOp].WithCapacity(aLen + bLen)
-	let usedFallback = DiffRange(oldBytes, oldSpans, newBytes, newSpans, 0, aLen, 0, bLen, maxEditDistance, searchCap, 0, ws, out)
+	let usedFallback = DiffRange(
+		oldBytes,
+		oldSpans,
+		newBytes,
+		newSpans,
+		0,
+		aLen,
+		0,
+		bLen,
+		maxEditDistance,
+		searchCap,
+		0,
+		ws,
+		out,
+	)
 	var distance: I64 = 0
 	var i: I64 = 0
 	let count = out.Len()

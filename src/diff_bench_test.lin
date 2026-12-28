@@ -78,7 +78,7 @@ fun BenchMyersDiff1000Lines5PctChange(b: ^testing.Bench) {
 	let sink: List[I64] = [0]
 	let counter: List[I64] = [0]
 	b.SetBytes(olds[0].Len())
-	b.Iter(() => {
+	b.Iter { =>
 		let idx = counter[0] % 4
 		let r = match DiffLinesWith(olds[idx], news[idx], opts) {
 			.Ok(v) => v
@@ -87,7 +87,7 @@ fun BenchMyersDiff1000Lines5PctChange(b: ^testing.Bench) {
 		b.Keep(r.editDistance)
 		sink.Set(0, sink[0] + r.editDistance + r.ops.Len())
 		counter.Set(0, counter[0] + 1)
-	})
+	}
 	if sink[0] <= 0 {
 		panic "bench sink was not updated"
 	}
@@ -121,7 +121,7 @@ fun BenchTenThousandAllDifferentFallback(b: ^testing.Bench) {
 	let sink: List[I64] = [0]
 	let counter: List[I64] = [0]
 	b.SetBytes(olds[0].Len())
-	b.Iter(() => {
+	b.Iter { =>
 		let idx = counter[0] % 2
 		let r = match DiffLinesWith(olds[idx], news[idx], opts) {
 			.Ok(v) => v
@@ -130,7 +130,7 @@ fun BenchTenThousandAllDifferentFallback(b: ^testing.Bench) {
 		b.Keep(r.editDistance)
 		sink.Set(0, sink[0] + r.editDistance + r.ops.Len())
 		counter.Set(0, counter[0] + 1)
-	})
+	}
 	if sink[0] <= 0 {
 		panic "bench sink was not updated"
 	}
@@ -152,7 +152,7 @@ fun BenchUnifiedDiff1000Lines5PctChange(b: ^testing.Bench) {
 	let sink: List[I64] = [0]
 	let counter: List[I64] = [0]
 	b.SetBytes(olds[0].Len())
-	b.Iter(() => {
+	b.Iter { =>
 		let idx = counter[0] % 4
 		let patch = match UnifiedDiffWith(olds[idx], news[idx], "a/f.txt", "b/f.txt", opts) {
 			.Ok(v) => v
@@ -161,7 +161,7 @@ fun BenchUnifiedDiff1000Lines5PctChange(b: ^testing.Bench) {
 		b.Keep(patch)
 		sink.Set(0, sink[0] + patch.Len())
 		counter.Set(0, counter[0] + 1)
-	})
+	}
 	if sink[0] <= 0 {
 		panic "bench sink was not updated"
 	}
@@ -188,7 +188,7 @@ fun BenchApplyPatch1000Lines5PctChange(b: ^testing.Bench) {
 	let sink: List[I64] = [0]
 	let counter: List[I64] = [0]
 	b.SetBytes(patches[0].Len())
-	b.Iter(() => {
+	b.Iter { =>
 		let idx = counter[0] % 4
 		let applied = match ApplyPatch(olds[idx], patches[idx]) {
 			.Ok(v) => v
@@ -199,7 +199,7 @@ fun BenchApplyPatch1000Lines5PctChange(b: ^testing.Bench) {
 			sink.Set(0, sink[0] + applied.Len())
 		}
 		counter.Set(0, counter[0] + 1)
-	})
+	}
 	if sink[0] <= 0 {
 		panic "bench sink was not updated"
 	}
@@ -221,7 +221,7 @@ fun BenchWordDiffParagraph(b: ^testing.Bench) {
 	let sink: List[I64] = [0]
 	let counter: List[I64] = [0]
 	b.SetBytes(olds[0].Len())
-	b.Iter(() => {
+	b.Iter { =>
 		let idx = counter[0] % 4
 		let r = match DiffWordsWith(olds[idx], news[idx], opts) {
 			.Ok(v) => v
@@ -230,7 +230,7 @@ fun BenchWordDiffParagraph(b: ^testing.Bench) {
 		b.Keep(r.editDistance)
 		sink.Set(0, sink[0] + r.editDistance + r.ops.Len())
 		counter.Set(0, counter[0] + 1)
-	})
+	}
 	if sink[0] <= 0 {
 		panic "bench sink was not updated"
 	}
@@ -252,7 +252,7 @@ fun BenchCharDiff400Chars(b: ^testing.Bench) {
 	let sink: List[I64] = [0]
 	let counter: List[I64] = [0]
 	b.SetBytes(olds[0].Len())
-	b.Iter(() => {
+	b.Iter { =>
 		let idx = counter[0] % 4
 		let r = match DiffCharsWith(olds[idx], news[idx], opts) {
 			.Ok(v) => v
@@ -261,7 +261,7 @@ fun BenchCharDiff400Chars(b: ^testing.Bench) {
 		b.Keep(r.editDistance)
 		sink.Set(0, sink[0] + r.editDistance + r.ops.Len())
 		counter.Set(0, counter[0] + 1)
-	})
+	}
 	if sink[0] <= 0 {
 		panic "bench sink was not updated"
 	}

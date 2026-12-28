@@ -54,15 +54,28 @@ fun AssertApplyErrorKind(t: ^testing.Test, r: String ! DiffError, expected: Diff
 }
 
 fun StartsWithDiffPrefix(s: String) -> Bool {
-	if s.Len() < 6 { return false }
-	s.ByteAt(0) == b'd' && s.ByteAt(1) == b'i' && s.ByteAt(2) == b'f' && s.ByteAt(3) == b'f' && s.ByteAt(4) == b':' && s.ByteAt(5) == b' '
+	if s.Len() < 6 {
+		return false
+	}
+	s.ByteAt(0) == b'd' && s.ByteAt(1) == b'i' && s.ByteAt(2) == b'f' && s.ByteAt(3) == b'f' &&
+		s.ByteAt(4) == b':' && s.ByteAt(5) == b' '
 }
 
 @Test
 fun TestGoldenUnifiedDiffRoundtrip(t: ^testing.Test) {
 	let oldText = "alpha\nbeta\ngamma\n"
 	let newText = "alpha\nBETA\ngamma\ndelta\n"
-	let expected = "--- a/sample.txt\n+++ b/sample.txt\n@@ -1,3 +1,4 @@\n alpha\n-beta\n+BETA\n gamma\n+delta\n"
+	let expected = """
+		--- a/sample.txt
+		+++ b/sample.txt
+		@@ -1,3 +1,4 @@
+		 alpha
+		-beta
+		+BETA
+		 gamma
+		+delta
+
+		"""
 	let patch = MustUnified(t, oldText, newText, "a/sample.txt", "b/sample.txt")
 	t.Equal(patch, expected)
 	t.Equal(MustApply(t, oldText, patch), newText)
@@ -144,7 +157,16 @@ fun TestApplyPatchMalformedAndContextFailures(t: ^testing.Test) {
 	AssertApplyErrorKind(t, ApplyPatch(oldText, mismatchRemove), .ContextMismatch)
 
 	// Context line mismatch.
-	let mismatchContext = "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n one\n-two-WRONG\n+TWO\n three\n"
+	let mismatchContext = """
+		--- a/f
+		+++ b/f
+		@@ -1,3 +1,3 @@
+		 one
+		-two-WRONG
+		+TWO
+		 three
+
+		"""
 	AssertApplyErrorKind(t, ApplyPatch(oldText, mismatchContext), .ContextMismatch)
 
 	// Valid patch still applies cleanly after the failure cases.
@@ -164,7 +186,7 @@ fun TestPathTraversalRejection(t: ^testing.Test) {
 	cases.Push("--- a/../../etc/passwd\n+++ b/out\n" + safeTail)
 	cases.Push("--- a/f\n+++ ../evil.txt\n" + safeTail)
 	cases.Push("--- /etc/passwd\n+++ b/out\n" + safeTail)
-	cases.Push("--- a/f\n+++ C:\\tmp\\out.txt\n" + safeTail)
+	cases.Push(#"--- a/f\#n+++ C:\tmp\out.txt\#n"# + safeTail)
 	cases.Push("--- ..\\evil.txt\n+++ b/out\n" + safeTail)
 	cases.Push("--- a/..\n+++ b/out\n" + safeTail)
 	var i: I64 = 0
@@ -174,7 +196,11 @@ fun TestPathTraversalRejection(t: ^testing.Test) {
 		i += 1
 	}
 	// Normal paths (including a tab-separated timestamp suffix) remain accepted.
-	let stamped = "--- a/plain.txt\t2026-01-01 00:00:00 +0000\n+++ b/plain.txt\t2026-01-01 00:00:00 +0000\n" + safeTail
+	let stamped = """
+		--- a/plain.txt	2026-01-01 00:00:00 +0000
+		+++ b/plain.txt	2026-01-01 00:00:00 +0000
+
+		""" + safeTail
 	match ParseUnifiedDiff(stamped) {
 		.Ok(p) => {
 			t.Equal(p.oldPath, "a/plain.txt")
@@ -206,19 +232,45 @@ fun TestEmptyFilesAndNoNewlineAtEof(t: ^testing.Test) {
 
 	// EOF newline-only change (same text, newline added).
 	let addNl = MustUnified(t, "a", "a\n", "a/f", "b/f")
-	let expectedAddNl = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+a\n"
+	let expectedAddNl = #"""
+		--- a/f
+		+++ b/f
+		@@ -1 +1 @@
+		-a
+		\ No newline at end of file
+		+a
+
+		"""#
 	t.Equal(addNl, expectedAddNl)
 	t.Equal(MustApply(t, "a", addNl), "a\n")
 
 	// EOF newline removed.
 	let delNl = MustUnified(t, "a\n", "a", "a/f", "b/f")
-	let expectedDelNl = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+a\n\\ No newline at end of file\n"
+	let expectedDelNl = #"""
+		--- a/f
+		+++ b/f
+		@@ -1 +1 @@
+		-a
+		+a
+		\ No newline at end of file
+
+		"""#
 	t.Equal(delNl, expectedDelNl)
 	t.Equal(MustApply(t, "a\n", delNl), "a")
 
 	// Last content line changed while preserving missing EOF newline.
 	let noNl = MustUnified(t, "a\nb", "a\nc", "a/f", "b/f")
-	t.Equal(noNl, "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n")
+	t.Equal(noNl, #"""
+		--- a/f
+		+++ b/f
+		@@ -1,2 +1,2 @@
+		 a
+		-b
+		\ No newline at end of file
+		+c
+		\ No newline at end of file
+
+		"""#)
 	t.Equal(MustApply(t, "a\nb", noNl), "a\nc")
 
 	// Both no newline, different text.
