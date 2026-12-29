@@ -207,6 +207,83 @@ fun BenchApplyPatch1000Lines5PctChange(b: ^testing.Bench) {
 }
 
 @Bench
+fun BenchUnifiedDiff1000Lines5PctChangeInto(b: ^testing.Bench) {
+	let olds: List[String] = []
+	let news: List[String] = []
+	var k: I64 = 0
+	for k < 4 {
+		let pair = BenchBuildLinePair(1000, "u-", 20, k + 2)
+		olds.Push(pair.0)
+		news.Push(pair.1)
+		k += 1
+	}
+	let opts = Options.Default()
+	let sb = StringBuilder.WithCapacity(8192)
+	let sink: List[I64] = [0]
+	let counter: List[I64] = [0]
+	b.SetBytes(olds[0].Len())
+	b.Iter { =>
+		let idx = counter[0] % 4
+		sb.Clear()
+		match UnifiedDiffWithInto(olds[idx], news[idx], "a/f.txt", "b/f.txt", opts, sb) {
+			.Ok(_) => {
+				let n = sb.Len()
+				b.Keep(n)
+				sink.Set(0, sink[0] + n)
+			}
+			.Err(e) => panic ("bench UnifiedDiffWithInto failed: " + e.ToString())
+		}
+		counter.Set(0, counter[0] + 1)
+	}
+	if sink[0] <= 0 {
+		panic "bench sink was not updated"
+	}
+	b.Keep(sink[0])
+}
+
+@Bench
+fun BenchApplyPatch1000Lines5PctChangeInto(b: ^testing.Bench) {
+	let olds: List[String] = []
+	let news: List[String] = []
+	let patches: List[String] = []
+	var k: I64 = 0
+	for k < 4 {
+		let pair = BenchBuildLinePair(1000, "p-", 20, k + 3)
+		let patch = match UnifiedDiff(pair.0, pair.1, "a/f.txt", "b/f.txt") {
+			.Ok(v) => v
+			.Err(e) => panic ("bench setup UnifiedDiff failed: " + e.ToString())
+		}
+		olds.Push(pair.0)
+		news.Push(pair.1)
+		patches.Push(patch)
+		k += 1
+	}
+	let sb = StringBuilder.WithCapacity(16384)
+	let sink: List[I64] = [0]
+	let counter: List[I64] = [0]
+	b.SetBytes(patches[0].Len())
+	b.Iter { =>
+		let idx = counter[0] % 4
+		sb.Clear()
+		match ApplyPatchInto(olds[idx], patches[idx], sb) {
+			.Ok(_) => {
+				let n = sb.Len()
+				b.Keep(n)
+				if n == news[idx].Len() {
+					sink.Set(0, sink[0] + n)
+				}
+			}
+			.Err(e) => panic ("bench ApplyPatchInto failed: " + e.ToString())
+		}
+		counter.Set(0, counter[0] + 1)
+	}
+	if sink[0] <= 0 {
+		panic "bench sink was not updated"
+	}
+	b.Keep(sink[0])
+}
+
+@Bench
 fun BenchWordDiffParagraph(b: ^testing.Bench) {
 	let olds: List[String] = []
 	let news: List[String] = []

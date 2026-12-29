@@ -5,13 +5,67 @@
 //! A final line without a terminator is tracked with `hasNewline = false` so unified diffs can
 //! emit the standard `\ No newline at end of file` marker and preserve exact round-trips.
 
-/// Scans `bs` into line content spans (excluding terminators) with `hasNewline` flags.
+/// Scans `bs` into line content spans (excluding terminators) with inline FNV-1a hashes.
 fun SplitLineSpans(bs: Slice[U8]) -> List[Span] {
-	let out = List[Span].New()
 	let n = bs.Len()
 	if n == 0 {
-		return out
+		return List[Span].New()
 	}
+	let est = n / 16 + 16
+	let out = List[Span].WithCapacity(est)
+	var start: I64 = 0
+	var i: I64 = 0
+	var h: U64 = FNV_OFFSET
+	var prevH: U64 = FNV_OFFSET
+	for i < n {
+		let b = bs[i]
+		if b == b'\n' {
+			var end = i
+			var lineH = h
+			if end > start && bs[end - 1] == b'\r' {
+				end -= 1
+				lineH = prevH
+			}
+			out.Push(Span{
+				start: start
+				end: end
+				hasNewline: true
+				hash: FinishSpanHash(lineH, true)
+			})
+			start = i + 1
+			h = FNV_OFFSET
+			prevH = FNV_OFFSET
+		} else {
+			prevH = h
+			h = (h ^ (b as U64)) * FNV_PRIME
+		}
+		i += 1
+	}
+	if start < n {
+		var end = n
+		var lineH = h
+		if end > start && bs[end - 1] == b'\r' {
+			end -= 1
+			lineH = prevH
+		}
+		out.Push(Span{
+			start: start
+			end: end
+			hasNewline: false
+			hash: FinishSpanHash(lineH, false)
+		})
+	}
+	out
+}
+
+/// Scans `bs` into line content spans without hashing (used by `SplitLines`, `ParseUnifiedDiff`, and `ApplyPatch`).
+fun SplitLineSpansNoHash(bs: Slice[U8]) -> List[Span] {
+	let n = bs.Len()
+	if n == 0 {
+		return List[Span].New()
+	}
+	let est = n / 16 + 16
+	let out = List[Span].WithCapacity(est)
 	var start: I64 = 0
 	var i: I64 = 0
 	for i < n {
@@ -20,7 +74,12 @@ fun SplitLineSpans(bs: Slice[U8]) -> List[Span] {
 			if end > start && bs[end - 1] == b'\r' {
 				end -= 1
 			}
-			out.Push(MakeSpan(bs, start, end, true))
+			out.Push(Span{
+				start: start
+				end: end
+				hasNewline: true
+				hash: 0 as U64
+			})
 			start = i + 1
 		}
 		i += 1
@@ -30,7 +89,12 @@ fun SplitLineSpans(bs: Slice[U8]) -> List[Span] {
 		if end > start && bs[end - 1] == b'\r' {
 			end -= 1
 		}
-		out.Push(MakeSpan(bs, start, end, false))
+		out.Push(Span{
+			start: start
+			end: end
+			hasNewline: false
+			hash: 0 as U64
+		})
 	}
 	out
 }
@@ -43,17 +107,23 @@ fun SplitLineSpans(bs: Slice[U8]) -> List[Span] {
 /// - `"a"` yields one line with `hasNewline = false`.
 /// - CRLF (`\r\n`) and lone trailing `\r` terminators are normalized away from line text.
 pub fun SplitLines(text: String) -> List[TextLine] {
-	let out = List[TextLine].New()
 	let n = text.Len()
 	if n == 0 {
-		return out
+		return List[TextLine].New()
 	}
 	let bs = text.Bytes()
-	let spans = SplitLineSpans(bs)
+	let spans = SplitLineSpansNoHash(bs)
+	let count = spans.Len()
+	let out = List[TextLine].WithCapacity(count)
 	var i: I64 = 0
-	for i < spans.Len() {
+	for i < count {
 		let sp = spans[i]
-		out.Push(TextLine{ text: SpanText(bs, sp); hasNewline: sp.hasNewline })
+		let lineText = if sp.end > sp.start {
+			text.Slice(sp.start, sp.end)
+		} else {
+			""
+		}
+		out.Push(TextLine{ text: lineText; hasNewline: sp.hasNewline })
 		i += 1
 	}
 	out
@@ -61,9 +131,21 @@ pub fun SplitLines(text: String) -> List[TextLine] {
 
 /// Joins logical `TextLine` records back into LF-normalized text, honoring each line's `hasNewline`.
 pub fun JoinLines(lines: List[TextLine]) -> String {
-	let sb = StringBuilder.New()
 	let count = lines.Len()
+	if count == 0 {
+		return ""
+	}
+	var total: I64 = 0
 	var i: I64 = 0
+	for i < count {
+		total += lines[i].text.Len()
+		if lines[i].hasNewline {
+			total += 1
+		}
+		i += 1
+	}
+	let sb = StringBuilder.WithCapacity(total)
+	i = 0
 	for i < count {
 		let line = lines[i]
 		sb.Append(line.text)

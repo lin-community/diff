@@ -472,3 +472,97 @@ fun TestCrlfPatchAndNoNewlineContextAndEmptyHunk(t: ^testing.Test) {
 	AssertDiffErrorKind(t, ParseUnifiedDiff(emptyHunk), .MalformedPatch)
 	AssertApplyErrorKind(t, ApplyPatch("a\n", emptyHunk), .MalformedPatch)
 }
+
+@Test
+fun TestIntoApisParityPrefixPreservationAndErrorAtomicity(t: ^testing.Test) {
+	let oldText = "alpha\nbeta\ngamma\ndelta"
+	let newText = "alpha\nBETA\ngamma\ndelta\nepsilon\n"
+	let expectedPatch = MustUnified(t, oldText, newText, "a/doc.txt", "b/doc.txt")
+
+	// UnifiedDiffInto parity + caller prefix preservation
+	let sb1 = StringBuilder.New()
+	sb1.Append("PREFIX:")
+	match UnifiedDiffInto(oldText, newText, "a/doc.txt", "b/doc.txt", sb1) {
+		.Ok(_) => t.Equal(sb1.Build(), "PREFIX:" + expectedPatch)
+		.Err(e) => t.Fail("UnifiedDiffInto failed: " + e.ToString())
+	}
+
+	// UnifiedDiffInto identical inputs writes nothing and preserves prefix
+	let sbSame = StringBuilder.New()
+	sbSame.Append("KEEP")
+	match UnifiedDiffInto(oldText, oldText, "a/doc.txt", "b/doc.txt", sbSame) {
+		.Ok(_) => t.Equal(sbSame.Build(), "KEEP")
+		.Err(e) => t.Fail("UnifiedDiffInto identical failed: " + e.ToString())
+	}
+
+	// UnifiedDiffWithInto error leaves caller StringBuilder untouched
+	let sbErrDiff = StringBuilder.New()
+	sbErrDiff.Append("UNTOUCHED")
+	match UnifiedDiffWithInto(oldText, newText, "../evil", "b/doc.txt", Options.Default(), sbErrDiff) {
+		.Ok(_) => t.Fail("expected PathTraversal error")
+		.Err(e) => {
+			t.Equal(e.kind, .PathTraversal)
+			t.Equal(sbErrDiff.Build(), "UNTOUCHED")
+		}
+	}
+
+	// ApplyPatchInto parity + caller prefix preservation
+	let sb2 = StringBuilder.New()
+	sb2.Append("HEADER\n")
+	match ApplyPatchInto(oldText, expectedPatch, sb2) {
+		.Ok(_) => t.Equal(sb2.Build(), "HEADER\n" + newText)
+		.Err(e) => t.Fail("ApplyPatchInto failed: " + e.ToString())
+	}
+
+	// ApplyPatchInto whitespace-only patch appends original verbatim
+	let sbNoop = StringBuilder.New()
+	sbNoop.Append(">>")
+	match ApplyPatchInto("a\r\nb\r\n", "   \n\t\n", sbNoop) {
+		.Ok(_) => t.Equal(sbNoop.Build(), ">>a\r\nb\r\n")
+		.Err(e) => t.Fail("ApplyPatchInto empty patch failed: " + e.ToString())
+	}
+
+	// ApplyPatchWithInto error on a later hunk leaves caller StringBuilder completely untouched
+	let multiBad = """
+		--- a/f
+		+++ b/f
+		@@ -1,1 +1,1 @@
+		-alpha
+		+ALPHA
+		@@ -3,1 +3,1 @@
+		-WRONG
+		+GAMMA
+
+		"""
+	let sbAtomic = StringBuilder.New()
+	sbAtomic.Append("SAFE_PREFIX")
+	match ApplyPatchWithInto(oldText, multiBad, Options.Default(), sbAtomic) {
+		.Ok(_) => t.Fail("expected ContextMismatch error on second hunk")
+		.Err(e) => {
+			t.Equal(e.kind, .ContextMismatch)
+			t.Equal(sbAtomic.Build(), "SAFE_PREFIX")
+		}
+	}
+
+	// Duplicate no-newline marker rejected in both ParseUnifiedDiff and ApplyPatchInto
+	let dupMarker = #"""
+		--- a/f
+		+++ b/f
+		@@ -1,1 +1,1 @@
+		-a
+		\ No newline at end of file
+		\ No newline at end of file
+		+b
+
+		"""#
+	AssertDiffErrorKind(t, ParseUnifiedDiff(dupMarker), .MalformedPatch)
+	let sbDup = StringBuilder.New()
+	sbDup.Append("OK")
+	match ApplyPatchInto("a", dupMarker, sbDup) {
+		.Ok(_) => t.Fail("expected MalformedPatch on duplicate no-newline marker")
+		.Err(e) => {
+			t.Equal(e.kind, .MalformedPatch)
+			t.Equal(sbDup.Build(), "OK")
+		}
+	}
+}

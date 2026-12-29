@@ -1,10 +1,12 @@
-//! Myers O(ND) divide-and-conquer (linear-space) diff core over byte spans.
+//! Myers O(ND) divide-and-conquer (linear-space) diff core over interned byte spans.
 //!
 //! Only two frontier vectors are kept per bisection step (no O(D^2) trace matrix), and the
-//! workspace buffers are reused across recursive splits. The search is capped at
-//! `maxEditDistance`; ranges exceeding the cap fall back to a bounded linear-time block
-//! replacement (delete whole old range, insert whole new range) so pathological all-different
-//! inputs cannot degrade into O(N^2).
+//! workspace buffers are reused across recursive splits. Before running the Myers search, the
+//! trimmed middle ranges are mapped to exact integer equivalence-class IDs via an open-addressing
+//! table (using exact `SpanEq` verification), reducing every inner snake comparison from byte-slice
+//! equality to a single `I32` comparison. The search is capped at `maxEditDistance`; ranges
+//! exceeding the cap fall back to a bounded linear-time block replacement so pathological
+//! all-different inputs cannot degrade into O(N^2).
 
 const MAX_RECURSION_DEPTH: I64 = 96
 
@@ -15,7 +17,6 @@ struct Workspace {
 	s2: List[I64]
 	gen: List[I64]
 	offset: I64
-	size: I64
 }
 
 struct SplitResult {
@@ -26,6 +27,16 @@ struct SplitResult {
 
 fun MakeFilledI64(n: I64, fill: I64) -> List[I64] {
 	let out = List[I64].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push(fill)
+		i += 1
+	}
+	out
+}
+
+fun MakeFilledI32(n: I64, fill: I32) -> List[I32] {
+	let out = List[I32].WithCapacity(n)
 	var i: I64 = 0
 	for i < n {
 		out.Push(fill)
@@ -49,18 +60,19 @@ fun MakeWorkspace(maxCap: I64) -> Workspace {
 		s2: s2
 		gen: gen
 		offset: maxCap + 2
-		size: size
 	}
 }
 
+@Inline
 @NoGC
-fun ResetWorkspace(ws: Workspace) {
+fun ResetWorkspace(ws: Workspace) -> I64 {
 	let g = ws.gen[0] + 1
 	ws.gen.Set(0, g)
 	ws.v1.Set(ws.offset + 1, 0)
 	ws.v2.Set(ws.offset + 1, 0)
 	ws.s1.Set(ws.offset + 1, g)
 	ws.s2.Set(ws.offset + 1, g)
+	g
 }
 
 fun PushEqualRun(out: List[EditOp], aStart: I64, bStart: I64, count: I64) {
@@ -92,13 +104,11 @@ fun PushReplaceBlock(out: List[EditOp], aStart: I64, aEnd: I64, bStart: I64, bEn
 	PushInsertRun(out, bStart, bEnd - bStart)
 }
 
-/// Finds a middle-snake split point for `aSpans[aLo..aHi]` vs `bSpans[bLo..bHi]`.
+/// Finds a middle-snake split point for `aIds[aLo..aHi]` vs `bIds[bLo..bHi]`.
 @NoGC
-fun FindMiddleSplit(
-	ab: Slice[U8],
-	aSpans: List[Span],
-	bb: Slice[U8],
-	bSpans: List[Span],
+fun FindMiddleSplitIds(
+	aIds: List[I32],
+	bIds: List[I32],
 	aLo: I64,
 	aHi: I64,
 	bLo: I64,
@@ -122,8 +132,7 @@ fun FindMiddleSplit(
 	if cap < 0 {
 		return SplitResult{ found: false; x: 0; y: 0 }
 	}
-	ResetWorkspace(ws)
-	let g = ws.gen[0]
+	let g = ResetWorkspace(ws)
 	let offset = ws.offset
 	let v1 = ws.v1
 	let v2 = ws.v2
@@ -149,7 +158,7 @@ fun FindMiddleSplit(
 				x1 = lm + 1
 			}
 			var y1 = x1 - k1
-			for x1 < n && y1 < m && SpanEq(ab, aSpans[aLo + x1], bb, bSpans[bLo + y1]) {
+			for x1 < n && y1 < m && aIds[aLo + x1] == bIds[bLo + y1] {
 				x1 += 1
 				y1 += 1
 			}
@@ -186,7 +195,7 @@ fun FindMiddleSplit(
 				x2 = lm2 + 1
 			}
 			var y2 = x2 - k2
-			for x2 < n && y2 < m && SpanEq(ab, aSpans[aHi - x2 - 1], bb, bSpans[bHi - y2 - 1]) {
+			for x2 < n && y2 < m && aIds[aHi - x2 - 1] == bIds[bHi - y2 - 1] {
 				x2 += 1
 				y2 += 1
 			}
@@ -217,13 +226,13 @@ fun FindMiddleSplit(
 	SplitResult{ found: false; x: 0; y: 0 }
 }
 
-/// Recursively diffs span ranges, appending operations to `out`.
+/// Recursively diffs equivalence-class ID ranges, emitting EditOps indexed by `(aBase + i, bBase + j)`.
 /// Returns `true` when any subrange used the bounded block-replace fallback.
-fun DiffRange(
-	ab: Slice[U8],
-	aSpans: List[Span],
-	bb: Slice[U8],
-	bSpans: List[Span],
+fun DiffRangeIds(
+	aIds: List[I32],
+	bIds: List[I32],
+	aBase: I64,
+	bBase: I64,
 	aLoIn: I64,
 	aHiIn: I64,
 	bLoIn: I64,
@@ -239,55 +248,55 @@ fun DiffRange(
 	var bLo = bLoIn
 	let bHi = bHiIn
 	// Trim common prefix (emits equal ops immediately).
-	for aLo < aHi && bLo < bHi && SpanEq(ab, aSpans[aLo], bb, bSpans[bLo]) {
-		out.Push(EditOp{ kind: .Equal; oldIndex: aLo; newIndex: bLo })
+	for aLo < aHi && bLo < bHi && aIds[aLo] == bIds[bLo] {
+		out.Push(EditOp{ kind: .Equal; oldIndex: aBase + aLo; newIndex: bBase + bLo })
 		aLo += 1
 		bLo += 1
 	}
 	// Trim common suffix (emitted after the middle diff).
 	var sa = aHi
 	var sb = bHi
-	for sa > aLo && sb > bLo && SpanEq(ab, aSpans[sa - 1], bb, bSpans[sb - 1]) {
+	for sa > aLo && sb > bLo && aIds[sa - 1] == bIds[sb - 1] {
 		sa -= 1
 		sb -= 1
 	}
 	let suffix = aHi - sa
 	if aLo == sa {
-		PushInsertRun(out, bLo, sb - bLo)
-		PushEqualRun(out, sa, sb, suffix)
+		PushInsertRun(out, bBase + bLo, sb - bLo)
+		PushEqualRun(out, aBase + sa, bBase + sb, suffix)
 		return false
 	}
 	if bLo == sb {
-		PushDeleteRun(out, aLo, sa - aLo)
-		PushEqualRun(out, sa, sb, suffix)
+		PushDeleteRun(out, aBase + aLo, sa - aLo)
+		PushEqualRun(out, aBase + sa, bBase + sb, suffix)
 		return false
 	}
 	if depth >= MAX_RECURSION_DEPTH || maxEditDistance <= 0 {
-		PushReplaceBlock(out, aLo, sa, bLo, sb)
-		PushEqualRun(out, sa, sb, suffix)
+		PushReplaceBlock(out, aBase + aLo, aBase + sa, bBase + bLo, bBase + sb)
+		PushEqualRun(out, aBase + sa, bBase + sb, suffix)
 		return true
 	}
 	let n = sa - aLo
 	let m = sb - bLo
-	let split = FindMiddleSplit(ab, aSpans, bb, bSpans, aLo, sa, bLo, sb, deltaLimit, maxEditDistance, ws)
+	let split = FindMiddleSplitIds(aIds, bIds, aLo, sa, bLo, sb, deltaLimit, maxEditDistance, ws)
 	if !split.found {
-		PushReplaceBlock(out, aLo, sa, bLo, sb)
-		PushEqualRun(out, sa, sb, suffix)
+		PushReplaceBlock(out, aBase + aLo, aBase + sa, bBase + bLo, bBase + sb)
+		PushEqualRun(out, aBase + sa, bBase + sb, suffix)
 		return true
 	}
 	let sx = split.x
 	let sy = split.y
 	// Degenerate split guards: never recurse on an unchanged range.
 	if (sx <= 0 && sy <= 0) || (sx >= n && sy >= m) {
-		PushReplaceBlock(out, aLo, sa, bLo, sb)
-		PushEqualRun(out, sa, sb, suffix)
+		PushReplaceBlock(out, aBase + aLo, aBase + sa, bBase + bLo, bBase + sb)
+		PushEqualRun(out, aBase + sa, bBase + sb, suffix)
 		return true
 	}
-	let usedLeft = DiffRange(
-		ab,
-		aSpans,
-		bb,
-		bSpans,
+	let usedLeft = DiffRangeIds(
+		aIds,
+		bIds,
+		aBase,
+		bBase,
 		aLo,
 		aLo + sx,
 		bLo,
@@ -298,11 +307,11 @@ fun DiffRange(
 		ws,
 		out,
 	)
-	let usedRight = DiffRange(
-		ab,
-		aSpans,
-		bb,
-		bSpans,
+	let usedRight = DiffRangeIds(
+		aIds,
+		bIds,
+		aBase,
+		bBase,
 		aLo + sx,
 		sa,
 		bLo + sy,
@@ -313,7 +322,7 @@ fun DiffRange(
 		ws,
 		out,
 	)
-	PushEqualRun(out, sa, sb, suffix)
+	PushEqualRun(out, aBase + sa, bBase + sb, suffix)
 	usedLeft || usedRight
 }
 
@@ -327,40 +336,114 @@ fun DiffSpans(
 ) -> DiffResult {
 	let aLen = oldSpans.Len()
 	let bLen = newSpans.Len()
-	let half = (aLen + bLen + 1) / 2
+	// Trim outer common prefix and suffix before interning or allocating the Myers workspace.
+	var aLo: I64 = 0
+	var bLo: I64 = 0
+	for aLo < aLen && bLo < bLen && SpanEq(oldBytes, oldSpans[aLo], newBytes, newSpans[bLo]) {
+		aLo += 1
+		bLo += 1
+	}
+	var sa = aLen
+	var sb = bLen
+	for sa > aLo && sb > bLo && SpanEq(oldBytes, oldSpans[sa - 1], newBytes, newSpans[sb - 1]) {
+		sa -= 1
+		sb -= 1
+	}
+	let suffix = aLen - sa
+	let remA = sa - aLo
+	let remB = sb - bLo
+	let outCap = aLo + suffix + remA + remB
+	let out = List[EditOp].WithCapacity(outCap)
+	PushEqualRun(out, 0, 0, aLo)
+	if remA == 0 {
+		PushInsertRun(out, bLo, remB)
+		PushEqualRun(out, sa, sb, suffix)
+		return DiffResult{ ops: out; usedFallback: false; editDistance: remB }
+	}
+	if remB == 0 {
+		PushDeleteRun(out, aLo, remA)
+		PushEqualRun(out, sa, sb, suffix)
+		return DiffResult{ ops: out; usedFallback: false; editDistance: remA }
+	}
+	let delta = remA - remB
+	if maxEditDistance <= 0 || delta < -maxEditDistance || delta > maxEditDistance {
+		PushReplaceBlock(out, aLo, sa, bLo, sb)
+		PushEqualRun(out, sa, sb, suffix)
+		return DiffResult{ ops: out; usedFallback: true; editDistance: remA + remB }
+	}
+	// Map the trimmed middle ranges into exact integer equivalence-class IDs.
+	var tableSize: I64 = 16
+	let minTable = remA * 2
+	for tableSize < minTable {
+		tableSize *= 2
+	}
+	let maskU64 = (tableSize - 1) as U64
+	let maskI64 = tableSize - 1
+	let slots = MakeFilledI32(tableSize, 0 as I32)
+	let aIds = List[I32].WithCapacity(remA)
+	var i: I64 = 0
+	for i < remA {
+		let sp = oldSpans[aLo + i]
+		var slot = ((sp.hash ^ (sp.hash >> 16)) & maskU64) as I64
+		for true {
+			let cur = slots[slot]
+			if cur == 0 as I32 {
+				let id = (i + 1) as I32
+				slots.Set(slot, id)
+				aIds.Push(id)
+				break
+			}
+			let rep = oldSpans[aLo + cur as I64 - 1]
+			if SpanEq(oldBytes, rep, oldBytes, sp) {
+				aIds.Push(cur)
+				break
+			}
+			slot = slot + 1 & maskI64
+		}
+		i += 1
+	}
+	let bIds = List[I32].WithCapacity(remB)
+	var commonCount: I64 = 0
+	var j: I64 = 0
+	for j < remB {
+		let sp = newSpans[bLo + j]
+		var slot = ((sp.hash ^ (sp.hash >> 16)) & maskU64) as I64
+		var matched: I32 = -1 as I32
+		for true {
+			let cur = slots[slot]
+			if cur == 0 as I32 {
+				break
+			}
+			let rep = oldSpans[aLo + cur as I64 - 1]
+			if SpanEq(oldBytes, rep, newBytes, sp) {
+				matched = cur
+				commonCount += 1
+				break
+			}
+			slot = slot + 1 & maskI64
+		}
+		bIds.Push(matched)
+		j += 1
+	}
+	let half = (remA + remB + 1) / 2
+	// Exact mathematical short-circuit: when A and B share zero common elements, LCS = 0 and
+	// minimum edit distance is remA + remB. If maxEditDistance < (remA + remB + 1) / 2,
+	// Myers search is guaranteed to exhaust its cap and fall back to block replacement.
+	if commonCount == 0 && maxEditDistance < half {
+		PushReplaceBlock(out, aLo, sa, bLo, sb)
+		PushEqualRun(out, sa, sb, suffix)
+		return DiffResult{ ops: out; usedFallback: true; editDistance: remA + remB }
+	}
 	var searchCap = maxEditDistance
 	if searchCap > half {
 		searchCap = half
 	}
-	if searchCap < 0 {
-		searchCap = 0
-	}
 	let ws = MakeWorkspace(searchCap)
-	let out = List[EditOp].WithCapacity(aLen + bLen)
-	let usedFallback = DiffRange(
-		oldBytes,
-		oldSpans,
-		newBytes,
-		newSpans,
-		0,
-		aLen,
-		0,
-		bLen,
-		maxEditDistance,
-		searchCap,
-		0,
-		ws,
-		out,
-	)
-	var distance: I64 = 0
-	var i: I64 = 0
-	let count = out.Len()
-	for i < count {
-		if out[i].kind != .Equal {
-			distance += 1
-		}
-		i += 1
-	}
+	let usedFallback = DiffRangeIds(aIds, bIds, aLo, bLo, 0, remA, 0, remB, maxEditDistance, searchCap, 0, ws, out)
+	PushEqualRun(out, sa, sb, suffix)
+	// Every Equal consumes 2 inputs (1 old + 1 new), every Delete/Insert consumes 1:
+	//   aLen + bLen = 2*eq + dist, out.Len() = eq + dist => dist = 2*out.Len() - (aLen + bLen).
+	let distance = 2 * out.Len() - (aLen + bLen)
 	DiffResult{ ops: out; usedFallback: usedFallback; editDistance: distance }
 }
 
