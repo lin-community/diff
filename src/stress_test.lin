@@ -113,6 +113,7 @@ fun TestThousandLinesFivePercentRoundtrip(t: ^testing.Test) {
 	t.Assert(applied == newText, "1000-line 5% unified diff must round-trip")
 }
 
+@When(BuildTarget.HAS_THREADS)
 fun RaceWorker(id: I64, iterations: I64) -> Bool {
 	let pair = BuildChangedText(60, "r" + id.ToString() + "-line-", 7, id + 1)
 	let oldText = pair.0
@@ -170,6 +171,7 @@ fun RaceWorker(id: I64, iterations: I64) -> Bool {
 }
 
 /// 4 coroutines x 200 mixed diff/apply/word/char iterations for `--race` verification.
+@When(BuildTarget.HAS_THREADS)
 @Test
 fun TestConcurrentDiffAndApplyRace(t: ^testing.Test) {
 	let tasks: List[Task[Bool]] = []

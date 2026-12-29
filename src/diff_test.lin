@@ -400,3 +400,75 @@ fun TestErrorToStringFormat(t: ^testing.Test) {
 	let e3 = DiffError.ContextMismatch("")
 	t.Equal(e3.ToString(), "diff: context mismatch")
 }
+
+@Test
+fun TestUnifiedRoundTripMatrixAndZeroContext(t: ^testing.Test) {
+	// Byte-exact round-trip matrix across empty, single-line, multi-line, all-different, and no-EOF-newline cases.
+	let pairs: List[struct(String, String)] = [
+		.("", ""),
+		.("", "single"),
+		.("", "single\n"),
+		.("single", ""),
+		.("single\n", ""),
+		.("only\n", "only\n"),
+		.("only", "only"),
+		.("a\nb\nc\n", "x\na\nb\nc\n"),
+		.("a\nb\nc\n", "a\nb\nc\nx\n"),
+		.("a\nb\nc\n", "a\nx\nc\n"),
+		.("a\nb\nc\n", "b\nc\n"),
+		.("a\nb\nc\n", "a\nb\n"),
+		.("a\nb\nc\n", "a\nc\n"),
+		.("old1\nold2\nold3\n", "new1\nnew2\nnew3\nnew4\n"),
+		.("a\nb\nc", "A\nb\nc"),
+		.("a\nb\nc", "a\nb\nc\n"),
+		.("a\nb\nc\n", "a\nb\nc"),
+		.("line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nlast", "LINE1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nLAST"),
+	]
+	var i: I64 = 0
+	for i < pairs.Len() {
+		let oldText = pairs[i].0
+		let newText = pairs[i].1
+		let patch3 = MustUnified(t, oldText, newText, "a/f.txt", "b/f.txt")
+		t.Equal(MustApply(t, oldText, patch3), newText, "ctx=3 roundtrip case " + i.ToString())
+
+		let opts0 = Options{ context: 0 }
+		let patch0 = match UnifiedDiffWith(oldText, newText, "a/f.txt", "b/f.txt", opts0) {
+			.Ok(p) => p
+			.Err(e) => {
+				t.Fail("UnifiedDiffWith ctx=0 failed on case " + i.ToString() + ": " + e.ToString())
+				""
+			}
+		}
+		let applied0 = match ApplyPatchWith(oldText, patch0, opts0) {
+			.Ok(s) => s
+			.Err(e) => {
+				t.Fail("ApplyPatchWith ctx=0 failed on case " + i.ToString() + ": " + e.ToString())
+				""
+			}
+		}
+		t.Equal(applied0, newText, "ctx=0 roundtrip case " + i.ToString())
+		i += 1
+	}
+}
+
+@Test
+fun TestCrlfPatchAndNoNewlineContextAndEmptyHunk(t: ^testing.Test) {
+	// Context line missing trailing newline (`\ No newline at end of file` after context line)
+	let patchNoNlCtx = MustUnified(t, "a\nb\nc", "A\nb\nc", "a/f", "b/f")
+	t.Assert(
+		patchNoNlCtx.Contains("\\ No newline at end of file"),
+		"context line without EOF newline must carry marker",
+	)
+	t.Equal(MustApply(t, "a\nb\nc", patchNoNlCtx), "A\nb\nc")
+	AssertApplyErrorKind(t, ApplyPatch("a\nb\nc\n", patchNoNlCtx), .ContextMismatch)
+
+	// CRLF-encoded patch text applied cleanly to LF and CRLF originals
+	let crlfPatch = "--- a/f\r\n+++ b/f\r\n@@ -1,2 +1,2 @@\r\n alpha\r\n-beta\r\n+BETA\r\n"
+	t.Equal(MustApply(t, "alpha\nbeta\n", crlfPatch), "alpha\nBETA\n")
+	t.Equal(MustApply(t, "alpha\r\nbeta\r\n", crlfPatch), "alpha\nBETA\n")
+
+	// Malformed empty 0,0 hunk must fail closed
+	let emptyHunk = "--- a/f\n+++ b/f\n@@ -0,0 +0,0 @@\n"
+	AssertDiffErrorKind(t, ParseUnifiedDiff(emptyHunk), .MalformedPatch)
+	AssertApplyErrorKind(t, ApplyPatch("a\n", emptyHunk), .MalformedPatch)
+}

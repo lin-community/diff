@@ -171,6 +171,9 @@ fun ParseHunkHeader(line: String) -> HunkHeader ! DiffError {
 	let oldCount = oldR.1
 	let newStart = newR.0
 	let newCount = newR.1
+	if oldCount == 0 && newCount == 0 {
+		return .Err(DiffError.MalformedPatch("empty hunk with zero old and new counts"))
+	}
 	if oldCount > 0 && oldStart == 0 {
 		return .Err(DiffError.MalformedPatch("old range start must be >= 1 when count > 0"))
 	}

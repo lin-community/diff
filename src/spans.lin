@@ -76,7 +76,7 @@ fun SpanEq(ab: Slice[U8], a: Span, bb: Slice[U8], b: Span) -> Bool {
 
 @NoGC
 fun SpanBytesEq(ab: Slice[U8], a: Span, bb: Slice[U8], b: Span) -> Bool {
-	if a.hash != b.hash {
+	if a.hasNewline == b.hasNewline && a.hash != b.hash {
 		return false
 	}
 	let alen = a.end - a.start
