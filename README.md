@@ -4,7 +4,7 @@ Pure-Lin, zero-dependency diff and unified-patch library: linear-space Myers `O(
 
 纯 Lin 零依赖差异与补丁库：线性空间 Myers `O(ND)` 行级差异、词/字符级差异、Unified Diff 解析与带上下文校验的 `ApplyPatch`。
 
-[English](#english) | [简体中文](#简体中文)
+English | [简体中文](README.zh-CN.md)
 
 ---
 
