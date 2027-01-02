@@ -63,7 +63,7 @@ fun Example() {
 - `types.lin`：`DiffKind { Equal; Delete; Insert }`、`EditOp`、`DiffResult { ops; usedFallback; editDistance }`、`TextLine { text; hasNewline }`、`Options`（`maxLines = 100000`、`maxTokens = 100000`、`maxEditDistance = 128`、`context = 3`、`maxPatchLines = 200000`）、`PatchLineKind`、`PatchLine`、`Hunk`、`Patch`。
 - `lines.lin`：`SplitLines`、`JoinLines`、`DiffLines`、`DiffLinesWith`。
 - `tokens.lin`：`TokenizeWords`、`TokenizeChars`、`DiffWords`、`DiffWordsWith`、`DiffChars`、`DiffCharsWith`。
-- `unified.lin`：`ValidatePatchPath`、`ParseUnifiedDiff`、`ParseUnifiedDiffWith`、`UnifiedDiff`、`UnifiedDiffWith`、`UnifiedDiffInto`、`UnifiedDiffWithInto`、`ApplyPatch`、`ApplyPatchWith`、`ApplyPatchInto`、`ApplyPatchWithInto`。
+- `unified.lin`、`unified_parse.lin`、`unified_apply.lin`：`ValidatePatchPath`、`ParseUnifiedDiff`、`ParseUnifiedDiffWith`、`UnifiedDiff`、`UnifiedDiffWith`、`UnifiedDiffInto`、`UnifiedDiffWithInto`、`ApplyPatch`、`ApplyPatchWith`、`ApplyPatchInto`、`ApplyPatchWithInto`。
 - `myers.lin`：`DiffKeys` 与内部有界线性空间 Myers 核心。
 
 ### 差异与补丁策略
@@ -77,22 +77,22 @@ fun Example() {
 
 ### 性能基线
 
-在官方 `Lin 0.22.0-rc.1`（`aarch64-macos`，`0 unsafe` 纯 Lin）下实测：
+在官方 `Lin 0.22.0`（`aarch64-macos`，`0 unsafe` 纯 Lin，`v0.1.6`）下实测：
 
 ```bash
-lin bench --opt speed --samples 5 --time 200ms .
+lin bench --opt speed --time 100ms --samples 3 .
 ```
 
-| 基准 | 中位数（`0.1.3` -> `0.1.4`） | ± | B/op | allocs/op |
-|---|---:|---:|---:|---:|
-| `BenchMyersDiff1000Lines5PctChange` | 315.1 µs -> **212.7 µs** (1.48x) | 5.7% | 182.0 KB | 24 |
-| `BenchTenThousandAllDifferentFallback` | 1.2 ms -> **1.2 ms** | 0.6% | 1.8 MB | 14 |
-| `BenchUnifiedDiff1000Lines5PctChange` | 367.2 µs -> **249.4 µs** (1.47x) | 0.1% | 252.8 KB | 28 (原 450) |
-| `BenchUnifiedDiff1000Lines5PctChangeInto` | **247.2 µs** | 0.1% | 244.8 KB | 26 |
-| `BenchApplyPatch1000Lines5PctChange` | 311.7 µs -> **71.6 µs** (4.35x) | 0.2% | 116.9 KB | 9 (原 2,061) |
-| `BenchApplyPatch1000Lines5PctChangeInto` | **70.6 µs** | 0.8% | 108.9 KB | 7 |
-| `BenchWordDiffParagraph` | 113.4 µs -> **112.2 µs** | 3.1% | 128.8 KB | 24 |
-| `BenchCharDiff400Chars` | 94.3 µs -> **75.4 µs** (1.25x) | 0.1% | 61.5 KB | 22 |
+| 基准 | 中位数 | B/op | allocs/op |
+|---|---:|---:|---:|
+| `BenchMyersDiff1000Lines5PctChange` | `291.5 us` | `182.0 KB` | `24` |
+| `BenchTenThousandAllDifferentFallback` | `1.6 ms` | `1.8 MB` | `14` |
+| `BenchUnifiedDiff1000Lines5PctChange` | `319.7 us` | `252.8 KB` | `28` |
+| `BenchUnifiedDiff1000Lines5PctChangeInto` | `334.1 us` | `244.8 KB` | `26` |
+| `BenchApplyPatch1000Lines5PctChange` | `90.3 us` | `116.9 KB` | `9` |
+| `BenchApplyPatch1000Lines5PctChangeInto` | `79.9 us` | `108.9 KB` | `7` |
+| `BenchWordDiffParagraph` | `122.1 us` | `128.8 KB` | `24` |
+| `BenchCharDiff400Chars` | `94.7 us` | `61.5 KB` | `22` |
 
 基线说明（如实实测，无删校验或压测特判）：
 
