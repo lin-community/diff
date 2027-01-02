@@ -87,7 +87,7 @@ fun Example() {
 
 ### Performance Baselines
 
-Measured with the official `Lin 0.22.0` toolchain on `aarch64-macos` (`0 unsafe`, pure Lin, `v0.1.6`):
+Measured with the official `Lin 0.22.0` toolchain on `aarch64-macos` (`0 unsafe`, pure Lin, `v0.1.7`):
 
 ```bash
 lin bench --opt speed --time 100ms --samples 3 .
@@ -190,7 +190,7 @@ fun Example() {
 
 ### 性能基线
 
-在官方 `Lin 0.22.0`（`aarch64-macos`，`0 unsafe` 纯 Lin，`v0.1.6`）下实测：
+在官方 `Lin 0.22.0`（`aarch64-macos`，`0 unsafe` 纯 Lin，`v0.1.7`）下实测：
 
 ```bash
 lin bench --opt speed --time 100ms --samples 3 .
